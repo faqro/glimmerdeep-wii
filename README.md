@@ -2,6 +2,8 @@
 
 A Nintendo Wii homebrew port of **Glimmerdeep** (16-bit top-down action roguelike), built with devkitPPC + libogc and [Wiistero](https://github.com/faqro/wiistero) for cross-play online co-op with the Phaser/browser version.
 
+Port of [the original game built in Phaser](https://github.com/faqro/glimmerdeep).
+
 ## Features
 - **TV-faithful UI & Layout** with automatic **4:3 (`360x270`)** and **16:9 (`480x270`)** support and nearest-neighbour (`GX_NEAR`) pixel-art scaling.
 - **Wii Pointer Controls** across all menus, overlays, and virtual keyboard.
