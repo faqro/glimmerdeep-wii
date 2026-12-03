@@ -431,7 +431,7 @@ GeneratedFloor generateFloor(int levelIndex, uint32_t floorSeed, int playerCount
     floor.seed = floorSeed;
     floor.modifier = mod;
 
-    std::set<std::pair<int, int>> activeSet;
+    std::vector<std::pair<int, int>> activeSet; // insertion-ordered like the JS Set (iteration order feeds the RNG)
     auto ensureRoom = [&](int gx, int gy) -> RoomData& {
         RoomData& r = floor.rooms[gy][gx];
         if (!r.exists) {
@@ -440,7 +440,7 @@ GeneratedFloor generateFloor(int levelIndex, uint32_t floorSeed, int playerCount
             r.gx = gx; r.gy = gy;
             r.type = RoomType::Combat;
             r.seed = deriveSeed(floorSeed, gx + 1, gy + 1);
-            activeSet.insert({gx, gy});
+            activeSet.push_back({gx, gy});
         }
         return r;
     };
@@ -611,10 +611,11 @@ GeneratedFloor generateFloor(int levelIndex, uint32_t floorSeed, int playerCount
             }
         }
         auto collectReachable = [&]() {
-            std::set<std::pair<int, int>> vis;
+            std::vector<std::pair<int, int>> vis; // BFS discovery order, like the JS Set
+            auto has = [&](int x, int y) { return std::find(vis.begin(), vis.end(), std::make_pair(x, y)) != vis.end(); };
             if (!floor.rooms[2][0].exists || floor.rooms[2][0].type == RoomType::Secret) return vis;
             std::queue<std::pair<int, int>> q;
-            vis.insert({0, 2});
+            vis.push_back({0, 2});
             q.push({0, 2});
             while (!q.empty()) {
                 auto [x, y] = q.front(); q.pop();
@@ -624,17 +625,18 @@ GeneratedFloor generateFloor(int levelIndex, uint32_t floorSeed, int playerCount
                     int nx = x + d.dx, ny = y + d.dy;
                     if (nx < 0 || nx >= 6 || ny < 0 || ny >= 6) continue;
                     if (!floor.rooms[ny][nx].exists || floor.rooms[ny][nx].type == RoomType::Secret) continue;
-                    if (!vis.count({nx, ny})) { vis.insert({nx, ny}); q.push({nx, ny}); }
+                    if (!has(nx, ny)) { vis.push_back({nx, ny}); q.push({nx, ny}); }
                 }
             }
             return vis;
         };
         auto reachable = collectReachable();
+        auto isReachable = [&](int x, int y) { return std::find(reachable.begin(), reachable.end(), std::make_pair(x, y)) != reachable.end(); };
         while (true) {
             std::vector<std::pair<int, int>> unreachable;
             for (int y = 0; y < 6; ++y) {
                 for (int x = 0; x < 6; ++x) {
-                    if (floor.rooms[y][x].exists && floor.rooms[y][x].type != RoomType::Secret && !reachable.count({x, y})) {
+                    if (floor.rooms[y][x].exists && floor.rooms[y][x].type != RoomType::Secret && !isReachable(x, y)) {
                         unreachable.emplace_back(x, y);
                     }
                 }
@@ -648,7 +650,7 @@ GeneratedFloor generateFloor(int levelIndex, uint32_t floorSeed, int playerCount
                 for (const auto& d : sdirs) {
                     int rx = ux + d.dx, ry = uy + d.dy;
                     if (rx < 0 || rx >= 6 || ry < 0 || ry >= 6 || (rx == 5 && ry == 2)) continue;
-                    if (floor.rooms[ry][rx].exists && floor.rooms[ry][rx].type != RoomType::Secret && reachable.count({rx, ry})) {
+                    if (floor.rooms[ry][rx].exists && floor.rooms[ry][rx].type != RoomType::Secret && isReachable(rx, ry)) {
                         connect(rx, ry, ux, uy);
                         linked = true;
                         break;
