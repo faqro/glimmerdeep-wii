@@ -59,8 +59,15 @@ private:
     uint32_t state_;
 };
 
+// JS multiplies these as doubles (no 32-bit wrap), so large factors such as the daily seed's
+// 0x9e3779b9 lose low bits to double rounding; replicate that for exact parity.
+inline uint32_t jsMulToU32(uint32_t a, uint32_t k) {
+    double p = static_cast<double>(a) * static_cast<double>(k);
+    return static_cast<uint32_t>(static_cast<uint64_t>(p));
+}
+
 inline uint32_t deriveSeed(uint32_t baseSeed, int a, int b = 0) {
-    uint32_t h = baseSeed ^ (static_cast<uint32_t>(a) * 374761393u) ^ (static_cast<uint32_t>(b) * 668265263u);
+    uint32_t h = baseSeed ^ jsMulToU32(static_cast<uint32_t>(a), 374761393u) ^ jsMulToU32(static_cast<uint32_t>(b), 668265263u);
     h = (h ^ (h >> 13)) * 1274126177u;
     return h ^ (h >> 16);
 }
