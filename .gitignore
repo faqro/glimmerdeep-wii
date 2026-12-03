@@ -1,0 +1,7 @@
+build/
+_tmp/
+*.dol
+*.elf
+*.map
+*.o
+*.d

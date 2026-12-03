@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<app version="1">
+  <name>Glimmerdeep</name>
+  <coder>Faraaz Jan</coder>
+  <version>1.8.7</version>
+  <release_date>20261202000000</release_date>
+  <short_description>16-bit Action Roguelike</short_description>
+  <long_description>Descend into the depths of Glimmerdeep solo, in 4-player local co-op, or online co-op via Wiistero! Supports Wii Remote + Nunchuk, Classic Controller, and GameCube Controller.</long_description>
+</app>

@@ -1,0 +1,79 @@
+name: Build & Release Nintendo Wii App
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  # Wiistero provides the Wii toolchain file and the co-op networking library (CMakeLists.txt picks up the sibling checkout).
+  WIISTERO_REPO: https://github.com/faqro/wiistero.git
+  WIISTERO_REF: main
+
+jobs:
+  build-wii:
+    runs-on: ubuntu-latest
+    # Pinned to the devkitPPC release (16.2.0) that Wiistero's Wii port is verified against; bump it deliberately.
+    container: devkitpro/devkitppc@sha256:04bab308c032848c1ca5a09c02b4aaa4d505efd7996aab05b9a4eb15231b2868
+
+    steps:
+      - name: Install packaging tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git zip curl ca-certificates
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Fetch Wiistero (toolchain + co-op networking library)
+        run: |
+          git clone --depth 1 --branch "$WIISTERO_REF" "$WIISTERO_REPO" ../wiistero
+          git -C ../wiistero rev-parse HEAD
+
+      - name: Stamp version from release tag
+        if: github.event_name == 'release'
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          sed -i "s|<version>.*</version>|<version>${VERSION}</version>|" meta.xml
+          sed -i "s|<release_date>.*</release_date>|<release_date>$(date -u +%Y%m%d%H%M%S)</release_date>|" meta.xml
+          grep -E "<version>|<release_date>" meta.xml
+
+      - name: Configure
+        run: |
+          cmake -S . -B build \
+                -DCMAKE_TOOLCHAIN_FILE=../wiistero/cmake/WiiToolchain.cmake \
+                -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build boot.dol
+        run: |
+          cmake --build build -j"$(nproc)"
+          ls -lh build/boot.dol
+
+      - name: Package Homebrew Channel layout
+        run: |
+          mkdir -p dist/apps/glimmerdeep dist/glimmerdeep
+          cp build/boot.dol dist/apps/glimmerdeep/boot.dol
+          cp meta.xml dist/apps/glimmerdeep/meta.xml
+          if [ -f icon.png ]; then cp icon.png dist/apps/glimmerdeep/icon.png; fi
+          # Optional CA bundle for wss:// signaling (the game also embeds one as a fallback)
+          curl -fsSL -o dist/glimmerdeep/cacert.pem https://curl.se/ca/cacert.pem
+          (cd dist && zip -r ../glimmerdeep-wii.zip apps glimmerdeep)
+          cp build/boot.dol glimmerdeep-wii-boot.dol
+          ls -lh glimmerdeep-wii.zip glimmerdeep-wii-boot.dol
+
+      - name: Upload app artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: glimmerdeep-wii
+          path: dist
+
+      - name: Attach app to GitHub Release
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            glimmerdeep-wii.zip
+            glimmerdeep-wii-boot.dol
