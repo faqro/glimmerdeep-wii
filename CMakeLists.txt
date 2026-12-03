@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(glimmerdeep_wii VERSION 1.8.7 LANGUAGES C CXX)
+project(glimmerdeep_wii VERSION 1.8.8 LANGUAGES C CXX)
 
 if(NOT WII)
     message(FATAL_ERROR "Configure with Wiistero's WiiToolchain.cmake: -DCMAKE_TOOLCHAIN_FILE=<wiistero>/cmake/WiiToolchain.cmake")

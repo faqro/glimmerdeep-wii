@@ -20,6 +20,7 @@
 #include "scenes/virtual_keyboard.hpp"
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -222,6 +223,16 @@ struct TransientFx {
     std::string texKey;
     float scale = 1.0f;
     bool visualOnlyBomb = false;
+    float s1 = -1.0f; // particle end scale (negative: constant scale)
+};
+
+// Scripted tween-style effect: draw() receives elapsed milliseconds since the effect started (after its delay)
+struct ScriptFx {
+    float delayMs = 0.0f, durMs = 0.0f, t = 0.0f;
+    int layer = 1; // 0 = ground (below actors), 1 = above actors
+    bool roomBound = true;
+    std::function<void(float)> draw;
+    std::function<void()> done;
 };
 
 struct PrismBeam {
@@ -287,6 +298,7 @@ struct LocalPlayerActor {
     float cometTrailActiveMs = 0.0f;
     float cometTrailAccumMs = 0.0f;
     float giantStepShakeCdMs = 0.0f;
+    bool actionLatch = false;
     float grappleMs = 0.0f;
     float grappleFromX = 0.0f, grappleFromY = 0.0f, grappleToX = 0.0f, grappleToY = 0.0f;
     float grappleHookX = 0.0f, grappleHookY = 0.0f, grappleAngle = 0.0f;
@@ -363,6 +375,7 @@ struct GameCtx {
     std::vector<CometNode> cometNodes;
     std::vector<PrismBeam> prismBeams;
     std::vector<TransientFx> fxList;
+    std::vector<ScriptFx> scriptFx;
 
     // Beam mirror puzzle rays
     std::vector<std::pair<float, float>> mirrorBeamPts;
@@ -495,6 +508,47 @@ void updateMirrorBeam(bool checkSolve);
 void solvePuzzle(const std::string& msg);
 void resetPuzzleBlocks(bool playSound);
 void triggerStarBomb(float x, float y, bool visualOnly = false);
+
+// game_fx.cpp: scripted visual effects ported from the Phaser tweens
+void fxSpawn(float delayMs, float durMs, int layer, std::function<void(float)> draw,
+             std::function<void()> done = nullptr, bool roomBound = true);
+void fxDelay(float ms, std::function<void()> fn);
+void updateScriptFx(float dt);
+void renderScriptFx(int layer);
+void clearRoomScriptFx();
+float fxProg(float t, float start, float dur);
+float easeQuadOut(float p);
+float easeQuadIn(float p);
+float easeCubicOut(float p);
+float easeSineInOut(float p);
+float easeBackOut(float p);
+inline float fxLerp(float a, float b, float t) { return a + (b - a) * t; }
+bool ownerPosition(const std::string& ownerId, float& x, float& y);
+inline float phaserShake(float v) { return v * 128.0f; }
+void fxRing(float x, float y, float r0, float r1, uint32_t fill, float fillA, uint32_t stroke, float strokeW,
+            float strokeA, float durMs, int layer = 1, float delayMs = 0.0f);
+void fxSlashCircle(float x, float y, float radius, uint32_t color, float alpha, float scaleTo, float durMs);
+void fxLightningBolt(float x1, float y1, float x2, float y2);
+void fxSkyBolt(float tx, float ty);
+void fxPierceThrust(float x, float y, float angle, float reach, float thrust, const char* tex, float rotOffset,
+                    float scale, uint32_t streakColor, uint32_t streakCore, float streakW, float coreW,
+                    float streakMs, float thrustMs, float retractMs);
+void fxCrescentSwipe(const std::string& ownerId, float ox, float oy, float angle, const std::string& tex,
+                     uint32_t trailColor, uint32_t coreColor);
+void fxObsidianSlam(const std::string& ownerId, float ox, float oy, float angle);
+void fxThornWhip(const std::string& ownerId, float ox, float oy, float angle, float range);
+void fxEchoWave(float ox, float oy, float angle);
+void fxCloudbreakerTremor(float px, float py, float angle, int step);
+void fxStarBombBlast(float x, float y);
+void fxMeteor(float mx, float my, std::function<void()> onImpact);
+void fxDecoyPlush(float x, float y, bool visualOnly);
+void fxChaosDice(float px, float py);
+void fxHeldWeaponPulse(float x, float y, float angle, bool isPrism, float reach, int flameCount = 5);
+void fxGrappleLine(float x0, float y0, float x1, float y1);
+void spawnSlimeDropParticle(float x, float y);
+void fxRipOut(const std::string& paletteId, float ax, float ay, uint32_t accent, std::function<void()> onDone = nullptr);
+void playRipOutRemote(const std::string& peerId, uint32_t accent);
+void playRipOutSelf(LocalPlayerActor& a, uint32_t accent);
 void damagePlayer(LocalPlayerActor& actor, int rawDmg, bool fromBurn = false);
 void damageEnemy(ActiveEnemy& enemy, float dmg, bool hasKb = false, float kbAngle = 0.0f);
 void killEnemy(ActiveEnemy& enemy);
@@ -538,9 +592,10 @@ int getCrystalShieldOrbs(const ActiveEnemy& e, float ox[3], float oy[3], float o
 void spawnEnemyEntity(const std::string& uid, const std::string& defId, float x, float y,
                       float hp, float maxHp, bool isElite, bool isBoss);
 void updateEnemies(float dt);
-void renderEnemiesAndBossFx();
+void renderEnemiesAndBossFx(const std::function<void(float, std::function<void()>)>& queueDraw);
 bool hitNyarlathotepArm(float x, float y, float radius, float dmg);
 void startNyarlathotepSummon(bool broadcast);
+void reviveLongestDownedOnBossDefeat();
 void buildNyarDialogue(int fought, int beaten);
 Net::Json buildNetBossFx();
 void applyNetBossFx(const Net::Json& fx);

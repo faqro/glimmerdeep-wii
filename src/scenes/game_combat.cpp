@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <memory>
 
 namespace GameSceneMod {
 
@@ -38,12 +39,7 @@ void addCircleFx(float x, float y, float r0, float r1, uint32_t col, uint32_t st
 }
 
 void addLightningFx(float x0, float y0, float x1, float y1) {
-    TransientFx fx;
-    fx.kind = TransientFx::Kind::Lightning;
-    fx.x = x0; fx.y = y0; fx.x1 = x1; fx.y1 = y1;
-    fx.color = 0x6ef3ff;
-    fx.lifeMs = 170.0f; fx.maxLifeMs = 170.0f;
-    g_game.fxList.push_back(fx);
+    fxLightningBolt(x0, y0, x1, y1);
 }
 
 void addSlashArcFx(float x, float y, float r, float a0, float a1, uint32_t col) {
@@ -184,9 +180,8 @@ void damagePlayer(LocalPlayerActor& actor, int rawDmg, bool fromBurn) {
 
 void triggerStarBomb(float x, float y, bool visualOnly) {
     g_audio.playSfx(SfxId::Explosion);
-    triggerCameraShake(180.0f, 1.8f);
-    addCircleFx(x, y, 12.0f, 68.0f, 0xff9f1c, 0xffe066, 280.0f);
-    spawnParticles(x, y, 0xffe066, 14);
+    triggerCameraShake(180.0f, phaserShake(0.014f));
+    fxStarBombBlast(x, y);
     if (visualOnly) return;
 
     for (auto& e : g_game.enemies) {
@@ -289,6 +284,265 @@ void createEnemyProjectile(
     g_game.projectiles.push_back(pr);
 }
 
+namespace {
+
+LocalPlayerActor* actorById(const std::string& id) {
+    for (auto& lp : g_game.localPlayers) if (lp.state.id == id) return &lp;
+    return nullptr;
+}
+
+void spawnCloudbreakerPulse(float originX, float originY, float angle, bool isLocal, bool alreadyConsumed, const std::string& ownerId) {
+    const float c = std::cos(angle), s = std::sin(angle);
+    auto consumed = std::make_shared<bool>(alreadyConsumed);
+    auto hitUids = std::make_shared<std::set<std::string>>();
+    triggerCameraShake(110.0f, phaserShake(0.006f));
+    g_audio.playSfx(SfxId::FloorSlam);
+    for (int step = 1; step <= 9; ++step) {
+        float px = originX + c * (step * 16.0f), py = originY + s * (step * 16.0f);
+        if (px < 17.0f || px > g_game.roomWidthPx - 17.0f || py < 17.0f || py > g_game.roomHeightPx - 17.0f) break;
+        if (isPointSolid(px, py, false)) break;
+        fxDelay((step - 1) * 28.0f, [=]() {
+            if (g_game.localPlayers.empty() || !g_game.currentRoom) return;
+            fxCloudbreakerTremor(px, py, angle, step);
+            spawnParticles(px, py, (step % 2 == 0) ? 0xb8a1ff : 0x94a3b8, 2);
+            if (!isLocal) return;
+            bool hitPulse = false;
+            for (auto& e : g_game.enemies) {
+                if (!e.alive || hitUids->count(e.uid)) continue;
+                if (dist2(px, py, e.x, e.y) <= (e.isBoss ? 18.0f : 15.0f)) {
+                    hitUids->insert(e.uid);
+                    damageEnemy(e, 2.0f);
+                    hitPulse = true;
+                }
+            }
+            if (hitNyarlathotepArm(px, py, 15.0f, 2.0f)) hitPulse = true;
+            if (hitPulse && !*consumed) {
+                if (auto* a = actorById(ownerId)) {
+                    const auto& it = a->state.inventory[a->state.activeSlot];
+                    if (it.valid && it.id == "cloudbreaker") {
+                        *consumed = true;
+                        if (Inventory::consumeUse(a->state.inventory, a->state.activeSlot, 1)) {
+                            g_audio.playSfx(SfxId::BreakItem);
+                            showToast("Cloudbreaker broke!", 0xffe066);
+                        }
+                    }
+                }
+            }
+        });
+    }
+}
+
+void echoKnockback(float ox, float oy, float angle) {
+    const float half = PI_F / 8.0f, maxR = 88.0f;
+    float minX = (g_game.isTestRoom) ? 21 * 16 + 8 : 22.0f;
+    float maxX = std::max(minX, g_game.roomWidthPx - 22.0f);
+    float maxY = std::max(22.0f, g_game.roomHeightPx - 22.0f);
+    for (auto& e : g_game.enemies) {
+        if (!e.alive || e.isBoss) continue;
+        float d = dist2(ox, oy, e.x, e.y);
+        if (d > maxR) continue;
+        float ea = std::atan2(e.y - oy, e.x - ox);
+        float diff = std::fabs(std::atan2(std::sin(ea - angle), std::cos(ea - angle)));
+        if (diff <= half) {
+            float pa = d < 4.0f ? angle : ea;
+            e.x = std::max(minX, std::min(maxX, e.x + std::cos(pa) * 11.0f));
+            e.y = std::max(22.0f, std::min(maxY, e.y + std::sin(pa) * 11.0f));
+            spawnParticles(e.x, e.y, 0xc084fc, 3);
+        }
+    }
+}
+
+void spawnMeleeAttack(float x, float y, float angle, const std::string& weaponId, const std::string& ownerId,
+                      bool isLocal) {
+    const auto* w = Data::findWeapon(weaponId);
+    float dmg = w ? w->damage : 1.0f;
+    float range = w ? w->range : 26.0f;
+    bool isHeavy = w && (w->style == WeaponStyle::HeavySlam || w->style == WeaponStyle::HeavySword);
+    bool cutsProj = w && (w->style == WeaponStyle::HeavySword);
+    bool isSpin = w && (w->style == WeaponStyle::SpinFlail);
+    bool isWhip = w && (w->style == WeaponStyle::WhipPull);
+    bool isEcho = w && (w->style == WeaponStyle::EchoBlade);
+    bool isShadowFork = weaponId == "shadow_fork", isSunRapier = weaponId == "sun_rapier", isCrystalGlaive = weaponId == "crystal_glaive";
+    bool isPierce = isShadowFork || isSunRapier || isCrystalGlaive;
+    const std::string visOwner = isLocal ? ownerId : std::string();
+
+    if (isWhip) g_audio.playSfx(SfxId::Whip);
+    else if (isPierce || isEcho) g_audio.playSfx(SfxId::Stab);
+    else if (w && w->style == WeaponStyle::LightningHorn) g_audio.playSfx(SfxId::Lightning);
+    else if (w && (w->style == WeaponStyle::HeavySlam || w->style == WeaponStyle::HoneySlam)) g_audio.playSfx(SfxId::HeavySlam);
+    else g_audio.playSfx(SfxId::Slash);
+
+    float sx = isSpin ? x : (x + std::cos(angle) * 16.0f);
+    float sy = isSpin ? y : (y + std::sin(angle) * 16.0f);
+    float forkReach = range;
+    if (isPierce) {
+        for (float d = 8.0f; d <= range; d += 4.0f) {
+            float px = x + std::cos(angle) * d, py = y + std::sin(angle) * d;
+            if (px < 17.0f || px > g_game.roomWidthPx - 17.0f || py < 17.0f || py > g_game.roomHeightPx - 17.0f ||
+                isPointSolid(px, py, false)) { forkReach = d; break; }
+        }
+        float thrust = std::min(forkReach, (isSunRapier || isCrystalGlaive) ? 28.0f : 36.0f);
+        const char* tex = isSunRapier ? "item_sun_rapier" : isCrystalGlaive ? "item_crystal_glaive" : "item_shadow_fork";
+        float rot = (isSunRapier || isCrystalGlaive) ? PI_F / 4.0f : PI_F / 2.0f;
+        uint32_t sc = isSunRapier ? 0xffe066 : isCrystalGlaive ? 0x70f8ff : 0x8b5cf6;
+        uint32_t core = (isSunRapier || isCrystalGlaive) ? 0xffffff : 0xe9d5ff;
+        fxPierceThrust(x, y, angle, forkReach, thrust, tex, rot, 1.15f, sc, core, 3.0f, 1.2f, 180.0f, 85.0f, 105.0f);
+    } else if (weaponId == "crescent_katana") {
+        fxCrescentSwipe(visOwner, x, y, angle, "item_crescent_katana", 0xc084fc, 0xffffff);
+    } else if (weaponId == "vine_scythe") {
+        fxCrescentSwipe(visOwner, x, y, angle, "fx_vine_scythe", 0x9ef01a, 0xd9f99d);
+    } else if (weaponId == "frost_fang") {
+        fxCrescentSwipe(visOwner, x, y, angle, "item_frost_fang", 0x70f8ff, 0xe0f2fe);
+    } else if (weaponId == "obsidian_axe") {
+        fxObsidianSlam(visOwner, x, y, angle);
+    } else if (weaponId == "astral_greatsword") {
+        fxCrescentSwipe(visOwner, x, y, angle, "item_astral_greatsword", 0xffe066, 0x6ef3ff);
+    } else if (!isWhip) {
+        fxSlashCircle(sx, sy, isSpin ? range * 0.75f : isHeavy ? 20.0f : 13.0f, w ? w->color : 0xffffff, 0.5f, 1.35f,
+                      cutsProj ? 220.0f : 150.0f);
+    }
+
+    if (cutsProj) {
+        for (auto& pr : g_game.projectiles) {
+            if (pr.alive && !pr.fromPlayer && dist2(sx, sy, pr.x, pr.y) <= range) {
+                if (weaponId == "astral_greatsword") {
+                    float spd = std::hypot(pr.vx, pr.vy);
+                    if (spd > 1.0f) { pr.vx *= -1.2f; pr.vy *= -1.2f; }
+                    else { pr.vx = std::cos(angle) * 160.0f; pr.vy = std::sin(angle) * 160.0f; }
+                    pr.lifeMs = std::max(pr.lifeMs, 1400.0f);
+                    pr.color = 0x6ef3ff;
+                    spawnParticles(pr.x, pr.y, 0x6ef3ff, 4);
+                } else {
+                    spawnParticles(pr.x, pr.y, 0xffd275, 4);
+                    pr.alive = false;
+                }
+            }
+        }
+    }
+
+    if (!isLocal) {
+        if (weaponId == "cloudbreaker") spawnCloudbreakerPulse(x, y, angle, false, true, ownerId);
+        else if (isEcho) fxEchoWave(x, y, angle);
+        else if (isWhip) fxThornWhip("", x, y, angle, range);
+        return;
+    }
+
+    bool hitAny = false;
+    ActiveEnemy* firstHornHit = nullptr;
+    const bool isHorn = w && w->style == WeaponStyle::LightningHorn;
+    for (auto& e : g_game.enemies) {
+        if (!e.alive) continue;
+        bool hit;
+        if (isPierce) {
+            float dx = e.x - x, dy = e.y - y;
+            float along = dx * std::cos(angle) + dy * std::sin(angle);
+            float perp = std::fabs(-std::sin(angle) * dx + std::cos(angle) * dy);
+            float pad = e.isBoss ? 14.0f : 9.0f;
+            hit = along >= -4.0f && along <= forkReach + pad && perp <= (e.isBoss ? 16.0f : 11.0f);
+        } else {
+            hit = dist2(sx, sy, e.x, e.y) <= range;
+        }
+        if (!hit) continue;
+        if (isHorn) {
+            if (!firstHornHit) firstHornHit = &e;
+            hitAny = true;
+            continue;
+        }
+        if (w && (w->style == WeaponStyle::FrostBlade || w->style == WeaponStyle::HoneySlam)) e.slowedMs = 3000.0f;
+        if (w && w->style == WeaponStyle::VenomBlade) { e.burningMs = 3000.0f; e.burnTickMs = 0.0f; }
+        if (isWhip && !e.isBoss) {
+            spawnParticles(e.x, e.y, 0x34d399, 4);
+            float pullA = std::atan2(y - e.y, x - e.x);
+            float pd = std::min(20.0f, std::max(0.0f, dist2(e.x, e.y, x, y) - 18.0f));
+            float minX = g_game.isTestRoom ? 21 * 16 + 8 : 22.0f;
+            float tx = std::max(minX, std::min(std::max(minX, g_game.roomWidthPx - 22.0f), e.x + std::cos(pullA) * pd));
+            float ty = std::max(22.0f, std::min(std::max(22.0f, g_game.roomHeightPx - 22.0f), e.y + std::sin(pullA) * pd));
+            if (pd > 0.0f) {
+                std::string uid = e.uid;
+                float fx0 = e.x, fy0 = e.y;
+                fxSpawn(75.0f, 125.0f, 1, [=](float t) {
+                    float p = easeQuadOut(fxProg(t, 0.0f, 125.0f));
+                    for (auto& en : g_game.enemies) {
+                        if (en.alive && en.uid == uid) { en.x = fxLerp(fx0, tx, p); en.y = fxLerp(fy0, ty, p); break; }
+                    }
+                });
+            }
+        }
+        if (isPierce) spawnParticles(e.x, e.y, isSunRapier ? 0xffe066 : isCrystalGlaive ? 0x70f8ff : 0x8b5cf6, 4);
+        if (e.bubbledMs > 0.0f) { e.bubbledMs = 0.0f; g_audio.playSfx(SfxId::BubblePop); spawnParticles(e.x, e.y, 0xa5f3fc, 5); }
+        if (e.frozenMs > 0.0f) {
+            e.iceHits++;
+            if (e.iceHits >= 2) { e.frozenMs = 0.0f; spawnParticles(e.x, e.y, 0xbae6fd, 8); }
+            else spawnParticles(e.x, e.y, 0xbae6fd, 5);
+        }
+        damageEnemy(e, dmg, isHeavy || isShadowFork, angle);
+        hitAny = true;
+    }
+    if (hitNyarlathotepArm(sx, sy, range, dmg)) hitAny = true;
+
+    if (isHorn) {
+        bool meleeHit = firstHornHit != nullptr;
+        if (!firstHornHit) {
+            float bestD = 999999.0f;
+            for (auto& cand : g_game.enemies) {
+                if (!cand.alive) continue;
+                float d = dist2(x, y, cand.x, cand.y);
+                if (d < bestD) { bestD = d; firstHornHit = &cand; }
+            }
+            if (firstHornHit) { hitAny = true; fxLightningBolt(x, y, firstHornHit->x, firstHornHit->y); }
+        }
+        if (firstHornHit) {
+            std::set<std::string> chained;
+            ActiveEnemy* cur = firstHornHit;
+            while (cur) {
+                chained.insert(cur->uid);
+                float cx = cur->x, cy = cur->y;
+                spawnParticles(cx, cy, 0x6ef3ff, 6);
+                bool isMeleeHit = (cur == firstHornHit) && meleeHit;
+                damageEnemy(*cur, isMeleeHit ? dmg : 5.0f, isMeleeHit, angle);
+                ActiveEnemy* nxt = nullptr;
+                float bd = 999999.0f;
+                for (auto& cand : g_game.enemies) {
+                    if (!cand.alive || chained.count(cand.uid)) continue;
+                    float d = dist2(cx, cy, cand.x, cand.y);
+                    if (d < bd) { bd = d; nxt = &cand; }
+                }
+                if (nxt) fxLightningBolt(cx, cy, nxt->x, nxt->y);
+                cur = nxt;
+            }
+            triggerCameraShake(100.0f, phaserShake(0.008f));
+        }
+    }
+    if (hitAny && w) {
+        if (auto* a = actorById(ownerId)) {
+            if (Inventory::consumeUse(a->state.inventory, a->state.activeSlot, 1)) {
+                g_audio.playSfx(SfxId::BreakItem);
+                showToast(std::string(w->name) + " broke!", 0xffe066);
+            }
+        }
+    }
+    if (weaponId == "cloudbreaker") spawnCloudbreakerPulse(x, y, angle, true, hitAny, ownerId);
+    if (isWhip) fxThornWhip(ownerId, x, y, angle, range);
+    if (isEcho) {
+        fxEchoWave(x, y, angle);
+        echoKnockback(x, y, angle);
+        fxDelay(220.0f, [=]() {
+            auto* a = actorById(ownerId);
+            if (!a || a->state.downed || g_game.localPlayers.empty()) return;
+            float ex = a->state.x + std::cos(angle) * 16.0f, ey = a->state.y + std::sin(angle) * 16.0f;
+            fxSlashCircle(ex, ey, 13.0f, 0xc084fc, 0.45f, 1.3f, 140.0f);
+            for (auto& e : g_game.enemies) {
+                if (e.alive && dist2(ex, ey, e.x, e.y) <= range) damageEnemy(e, dmg);
+            }
+        });
+    }
+    for (auto& cr : g_game.crates) {
+        if (cr.alive && dist2(sx, sy, cr.x, cr.y) <= range) smashCrate(cr);
+    }
+}
+
+} // namespace
+
 void spawnWeaponAttack(float x, float y, float angle, const std::string& weaponId, const std::string& ownerId, bool isLocal) {
     if (weaponId == "syringe_shot") {
         g_audio.playSfx(SfxId::Shoot);
@@ -299,121 +553,20 @@ void spawnWeaponAttack(float x, float y, float angle, const std::string& weaponI
 
     const auto* w = Data::findWeapon(weaponId);
     if (!isLocal && w && (w->style == WeaponStyle::Flamethrower || w->style == WeaponStyle::BeamPrism)) {
-        spawnParticles(x + std::cos(angle) * 24.0f, y + std::sin(angle) * 24.0f, w->color, 4);
+        bool prism = (w->style == WeaponStyle::BeamPrism);
+        float step = prism ? 3.0f : 4.0f, reach = w->range;
+        for (float d = 8.0f; d <= w->range; d += step) {
+            float px = x + std::cos(angle) * d, py = y + std::sin(angle) * d;
+            if (px < 17.0f || px > g_game.roomWidthPx - 17.0f || py < 17.0f || py > g_game.roomHeightPx - 17.0f ||
+                isPointSolid(px, py, false)) { reach = d; break; }
+        }
+        fxHeldWeaponPulse(x, y, angle, prism, reach);
         return;
     }
 
     bool isMelee = (weaponId == "unarmed") || (w && Data::isMeleeStyle(w->style));
     if (isMelee) {
-        float dmg = w ? w->damage : 1.0f;
-        float range = w ? w->range : 26.0f;
-        bool isHeavy = w && (w->style == WeaponStyle::HeavySlam || w->style == WeaponStyle::HeavySword);
-        bool cutsProj = w && (w->style == WeaponStyle::HeavySword);
-        bool isSpin = w && (w->style == WeaponStyle::SpinFlail);
-        bool isWhip = w && (w->style == WeaponStyle::WhipPull);
-
-        if (isWhip) g_audio.playSfx(SfxId::Whip);
-        else if (w && (w->style == WeaponStyle::EchoBlade || weaponId == "shadow_fork" || weaponId == "sun_rapier")) g_audio.playSfx(SfxId::Stab);
-        else if (w && w->style == WeaponStyle::LightningHorn) g_audio.playSfx(SfxId::Lightning);
-        else if (w && (w->style == WeaponStyle::HeavySlam || w->style == WeaponStyle::HoneySlam)) g_audio.playSfx(SfxId::HeavySlam);
-        else g_audio.playSfx(SfxId::Slash);
-
-        float sx = isSpin ? x : (x + std::cos(angle) * 16.0f);
-        float sy = isSpin ? y : (y + std::sin(angle) * 16.0f);
-        addSlashArcFx(x, y, isSpin ? range * 0.7f : 18.0f, isSpin ? 0.0f : (angle - 0.8f), isSpin ? 6.28f : (angle + 0.8f), w ? w->color : 0xffffff);
-
-        if (cutsProj) {
-            for (auto& pr : g_game.projectiles) {
-                if (pr.alive && !pr.fromPlayer && dist2(sx, sy, pr.x, pr.y) <= range) {
-                    if (weaponId == "astral_greatsword") {
-                        pr.vx *= -1.2f; pr.vy *= -1.2f;
-                        pr.lifeMs = std::max(pr.lifeMs, 1400.0f);
-                        pr.color = 0x6ef3ff;
-                    } else {
-                        spawnParticles(pr.x, pr.y, 0xffd275, 4);
-                        pr.alive = false;
-                    }
-                }
-            }
-        }
-
-        if (!isLocal) return;
-
-        bool hitAny = false;
-        ActiveEnemy* firstHornHit = nullptr;
-        for (auto& e : g_game.enemies) {
-            if (!e.alive) continue;
-            if (dist2(sx, sy, e.x, e.y) <= range) {
-                if (w && w->style == WeaponStyle::LightningHorn) {
-                    if (!firstHornHit) firstHornHit = &e;
-                    hitAny = true;
-                    continue;
-                }
-                if (w && (w->style == WeaponStyle::FrostBlade || w->style == WeaponStyle::HoneySlam)) e.slowedMs = 3000.0f;
-                if (w && w->style == WeaponStyle::VenomBlade) { e.burningMs = 3000.0f; e.burnTickMs = 0.0f; }
-                if (isWhip && !e.isBoss) {
-                    float pullA = std::atan2(y - e.y, x - e.x);
-                    float pd = std::min(20.0f, std::max(0.0f, dist2(e.x, e.y, x, y) - 18.0f));
-                    e.x += std::cos(pullA) * pd;
-                    e.y += std::sin(pullA) * pd;
-                    resolveCircleWalls(e.x, e.y, 6.0f, true);
-                }
-                if (e.bubbledMs > 0.0f) e.bubbledMs = 0.0f;
-                if (e.frozenMs > 0.0f) {
-                    e.iceHits++;
-                    if (e.iceHits >= 2) { e.frozenMs = 0.0f; spawnParticles(e.x, e.y, 0xbae6fd, 8); }
-                }
-                damageEnemy(e, dmg, isHeavy || weaponId == "shadow_fork", angle);
-                hitAny = true;
-            }
-        }
-        if (hitNyarlathotepArm(sx, sy, range, dmg)) hitAny = true;
-
-        if (w && w->style == WeaponStyle::LightningHorn) {
-            if (!firstHornHit) {
-                float bestD = 999999.0f;
-                for (auto& cand : g_game.enemies) {
-                    if (!cand.alive) continue;
-                    float d = dist2(x, y, cand.x, cand.y);
-                    if (d < bestD) { bestD = d; firstHornHit = &cand; }
-                }
-                if (firstHornHit) { hitAny = true; addLightningFx(x, y, firstHornHit->x, firstHornHit->y); }
-            }
-            std::set<std::string> chained;
-            ActiveEnemy* cur = firstHornHit;
-            bool firstStrike = true;
-            while (cur) {
-                chained.insert(cur->uid);
-                float cx = cur->x, cy = cur->y;
-                damageEnemy(*cur, firstStrike ? dmg : 5.0f, firstStrike, angle);
-                firstStrike = false;
-                ActiveEnemy* nxt = nullptr;
-                float bd = 999999.0f;
-                for (auto& cand : g_game.enemies) {
-                    if (!cand.alive || chained.count(cand.uid)) continue;
-                    float d = dist2(cx, cy, cand.x, cand.y);
-                    if (d < bd) { bd = d; nxt = &cand; }
-                }
-                if (nxt) addLightningFx(cx, cy, nxt->x, nxt->y);
-                cur = nxt;
-            }
-        }
-
-        if (w && w->style == WeaponStyle::EchoBlade) {
-            for (auto& e : g_game.enemies) {
-                if (e.alive && dist2(sx, sy, e.x, e.y) <= range) damageEnemy(e, dmg, true, angle);
-            }
-        }
-        if (hitAny && w) {
-            auto& actor = g_game.curActor();
-            if (Inventory::consumeUse(actor.state.inventory, actor.state.activeSlot, 1)) {
-                g_audio.playSfx(SfxId::BreakItem);
-                showToast(std::string(w->name) + " broke!", 0xffe066);
-            }
-        }
-        for (auto& c : g_game.crates) {
-            if (c.alive && dist2(sx, sy, c.x, c.y) <= range) smashCrate(c);
-        }
+        spawnMeleeAttack(x, y, angle, weaponId, ownerId, isLocal);
         return;
     }
 
@@ -431,14 +584,45 @@ void spawnWeaponAttack(float x, float y, float angle, const std::string& weaponI
 
     if (weaponId == "frost_needle") {
         float cosA = std::cos(angle), sinA = std::sin(angle);
-        addSlashArcFx(x + cosA * 12.0f, y + sinA * 12.0f, 14.0f, angle - 0.3f, angle + 0.3f, 0x9bf6ff);
+        float reach = 32.0f;
+        for (float d = 8.0f; d <= 32.0f; d += 4.0f) {
+            float px = x + cosA * d, py = y + sinA * d;
+            if (px < 17.0f || px > g_game.roomWidthPx - 17.0f || py < 17.0f || py > g_game.roomHeightPx - 17.0f ||
+                isPointSolid(px, py, false)) { reach = d; break; }
+        }
+        g_audio.playSfx(SfxId::Stab);
+        float thrust = std::min(reach, 20.0f);
+        fxPierceThrust(x, y, angle, reach, thrust, "item_frost_needle", PI_F / 4.0f, 1.1f, 0x9bf6ff, 0xffffff, 2.5f, 1.0f,
+                       165.0f, 80.0f, 100.0f);
         if (isLocal) {
             for (auto& e : g_game.enemies) {
-                if (e.alive && dist2(x + cosA * 16.0f, y + sinA * 16.0f, e.x, e.y) <= 22.0f) damageEnemy(e, w->damage);
+                if (!e.alive) continue;
+                float dx = e.x - x, dy = e.y - y;
+                float along = dx * cosA + dy * sinA;
+                float perp = std::fabs(-sinA * dx + cosA * dy);
+                float pad = e.isBoss ? 14.0f : 9.0f;
+                if (along >= -4.0f && along <= reach + pad && perp <= (e.isBoss ? 15.0f : 10.0f)) {
+                    if (e.bubbledMs > 0.0f) { e.bubbledMs = 0.0f; g_audio.playSfx(SfxId::BubblePop); spawnParticles(e.x, e.y, 0xa5f3fc, 5); }
+                    if (e.frozenMs > 0.0f) {
+                        e.iceHits++;
+                        if (e.iceHits >= 2) { e.frozenMs = 0.0f; spawnParticles(e.x, e.y, 0xbae6fd, 8); }
+                        else spawnParticles(e.x, e.y, 0xbae6fd, 5);
+                    }
+                    spawnParticles(e.x, e.y, 0x9bf6ff, 4);
+                    damageEnemy(e, w->damage);
+                }
             }
+            hitNyarlathotepArm(x + cosA * std::min(reach, 22.0f), y + sinA * std::min(reach, 22.0f), 22.0f, w->damage);
         }
-        createPlayerProjectile(x + cosA * 16.0f, y + sinA * 16.0f, angle, spd, w->damage, 0xe0f2fe,
-                               false, false, 0, false, false, ownerId, false, false, 1600.0f, false, false, 3, true);
+        float tipX = x + cosA * std::max(8.0f, thrust - 2.0f), tipY = y + sinA * std::max(8.0f, thrust - 2.0f);
+        float dmgV = w->damage;
+        fxDelay(55.0f, [=]() {
+            if (g_game.localPlayers.empty() || !g_game.currentRoom) return;
+            g_audio.playSfx(SfxId::MagicShoot);
+            spawnParticles(tipX, tipY, 0xe0f2fe, 3);
+            createPlayerProjectile(tipX, tipY, angle, spd, dmgV, 0xe0f2fe, false, false, 0, false, false, ownerId,
+                                   false, false, 1600.0f, false, false, 3, true);
+        });
         return;
     }
 
@@ -451,13 +635,17 @@ void spawnWeaponAttack(float x, float y, float angle, const std::string& weaponI
             if (isPointSolid(px, py, false)) { ex = px; ey = py; len = d; break; }
         }
         addLightningFx(x, y, ex, ey);
+        spawnParticles(ex, ey, 0x6ef3ff, 5);
         if (isLocal) {
             for (auto& e : g_game.enemies) {
                 if (!e.alive) continue;
                 float dx = e.x - x, dy = e.y - y;
                 float along = dx * cosA + dy * sinA;
                 float perp = std::fabs(-sinA * dx + cosA * dy);
-                if (along >= 0.0f && along <= len + 12.0f && perp <= (e.isBoss ? 22.0f : 16.0f)) damageEnemy(e, w->damage);
+                if (along >= 0.0f && along <= len + (e.isBoss ? 14.0f : 9.0f) && perp <= (e.isBoss ? 22.0f : 16.0f)) {
+                    spawnParticles(e.x, e.y, 0x6ef3ff, 5);
+                    damageEnemy(e, w->damage);
+                }
             }
         }
         return;
@@ -476,7 +664,7 @@ void spawnWeaponAttack(float x, float y, float angle, const std::string& weaponI
             createPlayerProjectile(x, y, angle + o, spd, w->damage, w->color, false, false, 0, false, false, ownerId);
             if (!g_game.projectiles.empty()) {
                 auto& pr = g_game.projectiles.back();
-                if (weaponId == "spark_wand") { pr.textureKey = "particle_spark"; pr.color = 0xfef08a; }
+                if (weaponId == "spark_wand") { pr.textureKey = "particle_spark"; pr.color = 0xfef08a; pr.scale = 1.15f; }
                 else if (weaponId == "eclipse_bow") { pr.textureKey = "proj_arrow"; pr.rotateToVelocity = true; pr.rotation = angle + o; }
             }
         }
@@ -524,7 +712,14 @@ void spawnWeaponAttack(float x, float y, float angle, const std::string& weaponI
         auto& pr = g_game.projectiles.back();
         if (weaponId == "mushroom_staff") pr.splitSpore = true;
         else if (weaponId == "star_cannon") { pr.starShatter = true; pr.textureKey = "proj_star"; pr.scale = 1.15f; }
-        else if (weaponId == "aurora_harp") { pr.isMusicNote = true; pr.textureKey = "proj_note_0"; }
+        else if (weaponId == "aurora_harp") {
+            static const uint32_t noteCols[4] = { 0x66ffd9, 0x6ef3ff, 0xc084fc, 0xf49ac1 };
+            int ni = std::rand() % 4;
+            pr.isMusicNote = true;
+            pr.floatPhase = static_cast<float>(std::rand() % 628) * 0.01f;
+            pr.textureKey = "proj_note_" + std::to_string(ni);
+            pr.color = noteCols[ni];
+        }
         else if (weaponId == "void_orb") pr.voidRift = true;
         else if (weaponId == "lunar_chakram") { pr.lunarDisc = true; pr.textureKey = "proj_lunar_chakram"; }
         else if (weaponId == "celestial_scepter") pr.shockBlast = true;
@@ -638,6 +833,8 @@ void useConsumable(LocalPlayerActor& actor, int slotIdx) {
                     g_net.broadcastInteract(ev);
                     g_game.revivedAnyone = true;
                     g_audio.playSfx(SfxId::Heal);
+                    if (g_game.currentRoom && kv.second.snap.gx == g_game.currentRoom->gx && kv.second.snap.gy == g_game.currentRoom->gy)
+                        playRipOutRemote(kv.first, 0xffe066);
                     showToast("Revived " + kv.second.snap.name + "!", 0xffe066);
                     revived = true; break;
                 }
@@ -664,6 +861,10 @@ void useConsumable(LocalPlayerActor& actor, int slotIdx) {
                 ev.set("peerId", actor.state.id); ev.set("gx", g_game.currentRoom->gx); ev.set("gy", g_game.currentRoom->gy);
                 ev.set("kind", "revive"); ev.set("targetId", "all"); ev.set("itemId", "necromancy_altar");
                 g_net.broadcastInteract(ev);
+                for (const auto& kv : g_game.remotePlayers)
+                    if (kv.second.snap.downed && kv.second.snap.gx == g_game.currentRoom->gx && kv.second.snap.gy == g_game.currentRoom->gy)
+                        playRipOutRemote(kv.first, 0xc084fc);
+                spawnParticles(actor.state.x, actor.state.y, 0xc084fc, 14);
             }
         }
         if (revCnt > 0) { g_game.revivedAnyone = true; g_audio.playSfx(SfxId::Heal); showToast("Necromancy Altar revived all allies!", 0xc084fc); }
@@ -719,12 +920,7 @@ void useConsumable(LocalPlayerActor& actor, int slotIdx) {
             destX = cx; destY = cy; hookX = cx; hookY = cy;
         }
         broadcastItemFx(actor, id, px, py, true, hookX, hookY, (!best && wallHit) ? 1 : 0);
-        TransientFx hook;
-        hook.kind = TransientFx::Kind::Lightning;
-        hook.x = px; hook.y = py; hook.x1 = hookX; hook.y1 = hookY;
-        hook.color = 0xcbd5e1;
-        hook.lifeMs = 140.0f; hook.maxLifeMs = 140.0f;
-        g_game.fxList.push_back(hook);
+        fxGrappleLine(px, py, hookX, hookY);
         if (!best && wallHit) spawnParticles(hookX, hookY, 0xcbd5e1, 6);
         if (best || wallHit) g_audio.playSfx(SfxId::GrappleHit);
         g_audio.setGrappleReelActive(true);
@@ -751,45 +947,54 @@ void useConsumable(LocalPlayerActor& actor, int slotIdx) {
         }
         showToast("Gravity Jar pulled foes in!", 0xc084fc);
     } else if (id == "chaos_dice") {
+        float px = actor.state.x, py = actor.state.y;
+        fxChaosDice(px, py);
         int roll = std::rand() % 4;
         if (roll == 0) {
-            for (auto& pr : g_game.projectiles) if (!pr.fromPlayer) pr.alive = false;
-            actor.state.hp = std::min(actor.state.maxHp, actor.state.hp + 1);
-            addCircleFx(actor.state.x, actor.state.y, 10, 72, 0x66ffd9, 0x66ffd9, 320);
+            int converted = 0;
+            for (auto& pr : g_game.projectiles) {
+                if (pr.alive && !pr.fromPlayer) { spawnParticles(pr.x, pr.y, 0x66ffd9, 5); pr.alive = false; converted++; }
+            }
+            if (converted > 0) actor.state.hp = std::min(actor.state.maxHp, actor.state.hp + 1);
+            fxRing(px, py, 10.0f, 72.0f, 0x66ffd9, 0.16f, 0x66ffd9, 1.8f, 0.95f, 320.0f);
+            spawnParticles(px, py, 0x66ffd9, 10);
             g_audio.playSfx(SfxId::Heal);
-            broadcastItemFx(actor, id, actor.state.x, actor.state.y, false, 0, 0, roll);
+            broadcastItemFx(actor, id, px, py, false, 0, 0, roll);
             showToast("Chaos: Bullets vanished!", 0x66ffd9);
         } else if (roll == 1) {
+            fxRing(px, py, 6.0f, 26.0f, 0xffe066, 0.25f, 0xffe066, 1.8f, 0.95f, 240.0f);
+            spawnParticles(px, py, 0xffe066, 8);
             g_audio.playSfx(SfxId::Shoot);
             for (int i = 0; i < 12; ++i) {
-                createPlayerProjectile(actor.state.x, actor.state.y, (2.0f * PI_F * i) / 12.0f, 195.0f, 2.0f, 0xffe066,
-                                       false, false, 2, false, false, actor.state.id);
+                float a = static_cast<float>(std::rand() % 628) * 0.01f;
+                createPlayerProjectile(px, py, a, 195.0f, 2.0f, 0xffe066, false, false, 2, false, false, actor.state.id);
             }
-            broadcastItemFx(actor, id, actor.state.x, actor.state.y, false, 0, 0, roll);
+            broadcastItemFx(actor, id, px, py, false, 0, 0, roll);
             showToast("Chaos: Bouncing Barrage!", 0xffe066);
         } else if (roll == 2) {
             actor.state.hp = std::min(actor.state.maxHp, actor.state.hp + 3);
             StatusEffects::add(actor.state.statusEffects, StatusEffectId::Moonblessed, 10000.0f);
+            fxRing(px, py, 8.0f, 30.0f, 0xff75c3, 0.22f, 0xff75c3, 1.8f, 0.95f, 340.0f);
+            spawnParticles(px, py, 0xff75c3, 12);
+            spawnParticles(px, py, 0xffe066, 6);
             g_audio.playSfx(SfxId::Heal);
-            broadcastItemFx(actor, id, actor.state.x, actor.state.y, false, 0, 0, roll);
+            broadcastItemFx(actor, id, px, py, false, 0, 0, roll);
             showToast("Chaos: +3 HP & Moonblessed!", 0xff75c3);
         } else {
             ActiveEnemy* tgt = nullptr;
             for (auto& e : g_game.enemies) if (e.alive) { tgt = &e; break; }
-            float tx = tgt ? tgt->x : actor.state.x + std::cos(actor.state.aimAngle) * 44.0f;
-            float ty = tgt ? tgt->y : actor.state.y + std::sin(actor.state.aimAngle) * 44.0f;
-            addLightningFx(tx, std::max(0.0f, ty - 90.0f), tx, ty);
+            float tx = tgt ? tgt->x : std::max(24.0f, std::min(std::max(24.0f, g_game.roomWidthPx - 24.0f), px + std::cos(actor.state.aimAngle) * 44.0f));
+            float ty = tgt ? tgt->y : std::max(24.0f, std::min(std::max(24.0f, g_game.roomHeightPx - 24.0f), py + std::sin(actor.state.aimAngle) * 44.0f));
+            fxSkyBolt(tx, ty);
+            spawnParticles(tx, ty, 0x6ef3ff, 14);
+            triggerCameraShake(110.0f, phaserShake(0.009f));
             if (tgt) damageEnemy(*tgt, 7.0f);
             g_audio.playSfx(SfxId::Explosion);
-            broadcastItemFx(actor, id, actor.state.x, actor.state.y, true, tx, ty, roll);
+            broadcastItemFx(actor, id, px, py, true, tx, ty, roll);
             showToast("Chaos: Arcane Lightning!", 0x6ef3ff);
         }
     } else if (id == "decoy_plush") {
-        TransientFx dfx;
-        dfx.kind = TransientFx::Kind::Decoy;
-        dfx.x = actor.state.x; dfx.y = actor.state.y;
-        dfx.lifeMs = 2600.0f; dfx.maxLifeMs = 2600.0f;
-        g_game.fxList.push_back(dfx);
+        fxDecoyPlush(actor.state.x, actor.state.y, false);
         StatusEffects::add(actor.state.statusEffects, StatusEffectId::Featherlight, 4000.0f);
         g_audio.playSfx(SfxId::Pickup);
         broadcastItemFx(actor, id, actor.state.x, actor.state.y);
@@ -834,18 +1039,29 @@ void useConsumable(LocalPlayerActor& actor, int slotIdx) {
         g_audio.playSfx(SfxId::Pickup);
         showToast("Meteors incoming!", 0xff6b35);
         for (int m = 0; m < 3; ++m) {
-            float mx = actor.state.x + static_cast<float>((std::rand() % 96) - 48);
-            float my = actor.state.y + static_cast<float>((std::rand() % 96) - 48);
-            for (const auto& e : g_game.enemies) { if (e.alive) { mx = e.x; my = e.y; break; } }
-            mx = std::max(32.0f, std::min(static_cast<float>(g_game.roomWidthPx - 32), mx));
-            my = std::max(32.0f, std::min(static_cast<float>(g_game.roomHeightPx - 32), my));
-            g_audio.playSfx(SfxId::MeteorCrash);
-            addCircleFx(mx, my, 8.0f, 30.0f, 0xff4500, 0xffe066, 320.0f);
-            spawnFireParticles(mx, my, 6);
-            for (auto& e : g_game.enemies) {
-                if (e.alive && dist2(mx, my, e.x, e.y) <= 44.0f) damageEnemy(e, 6.0f);
-            }
-            broadcastItemFx(actor, id, mx, my);
+            std::string casterId = actor.state.id;
+            fxDelay(m * 320.0f, [=]() {
+                if (g_game.localPlayers.empty() || !g_game.currentRoom) return;
+                LocalPlayerActor* caster = nullptr;
+                for (auto& lp : g_game.localPlayers) if (lp.state.id == casterId) caster = &lp;
+                if (!caster) caster = &g_game.localPlayers[0];
+                std::vector<ActiveEnemy*> alive;
+                for (auto& e : g_game.enemies) if (e.alive) alive.push_back(&e);
+                float mx, my;
+                if (!alive.empty()) {
+                    auto* t = alive[std::rand() % alive.size()];
+                    mx = t->x; my = t->y;
+                } else {
+                    mx = std::max(32.0f, std::min(std::max(32.0f, g_game.roomWidthPx - 32.0f), caster->state.x + static_cast<float>((std::rand() % 129) - 64)));
+                    my = std::max(32.0f, std::min(std::max(32.0f, g_game.roomHeightPx - 32.0f), caster->state.y + static_cast<float>((std::rand() % 129) - 64)));
+                }
+                broadcastItemFx(*caster, "meteor_whistle", mx, my);
+                fxMeteor(mx, my, [mx, my]() {
+                    for (auto& e : g_game.enemies) {
+                        if (e.alive && dist2(mx, my, e.x, e.y) <= 44.0f) damageEnemy(e, 6.0f);
+                    }
+                });
+            });
         }
     }
 
@@ -894,6 +1110,15 @@ void handlePrimaryAttack(LocalPlayerActor& actor) {
     } else {
         actor.attackCooldownMs = 300.0f;
         spawnWeaponAttack(actor.state.x, actor.state.y, actor.state.aimAngle, "unarmed", actor.state.id, true);
+        if (g_net.mode != Net::Mode::Solo) {
+            Net::Json ev = Net::Json::object();
+            ev.set("peerId", actor.state.id);
+            ev.set("gx", g_game.currentRoom->gx); ev.set("gy", g_game.currentRoom->gy);
+            ev.set("x", actor.state.x); ev.set("y", actor.state.y);
+            ev.set("angle", actor.state.aimAngle);
+            ev.set("weaponId", "unarmed");
+            g_net.broadcastAttack(ev);
+        }
     }
 }
 
@@ -935,28 +1160,39 @@ void updateHeldWeapons(LocalPlayerActor& actor, float dt) {
 
     if (w->style == WeaponStyle::BeamPrism) {
         actor.beamActive = true;
-        actor.beamEndX = actor.state.x + cosA * reach;
-        actor.beamEndY = actor.state.y + sinA * reach;
-        actor.beamDamageTickMs += dt;
-        if (actor.beamDamageTickMs >= 160.0f) {
-            actor.beamDamageTickMs -= 160.0f;
-            for (auto& e : g_game.enemies) {
-                if (!e.alive) continue;
-                float dx = e.x - actor.state.x, dy = e.y - actor.state.y;
-                float along = dx * cosA + dy * sinA;
-                float perp = std::fabs(-sinA * dx + cosA * dy);
-                if (along >= 0.0f && along <= reach + 12.0f && perp <= (e.isBoss ? 14.0f : 9.0f)) {
-                    e.burningMs = 3000.0f;
-                    damageEnemy(e, w->damage);
+        float endX = actor.state.x + cosA * w->range, endY = actor.state.y + sinA * w->range;
+        ActiveEnemy* hitE = nullptr;
+        ActiveCrate* hitC = nullptr;
+        for (float d = 8.0f; d <= w->range; d += 3.0f) {
+            float px = actor.state.x + cosA * d, py = actor.state.y + sinA * d;
+            if (px < 17.0f || px > g_game.roomWidthPx - 17.0f || py < 17.0f || py > g_game.roomHeightPx - 17.0f ||
+                isPointSolid(px, py, false)) { endX = px; endY = py; break; }
+            bool stop = false;
+            for (auto& c : g_game.crates) {
+                if (c.alive && std::fabs(px - c.x) < 8.5f && std::fabs(py - c.y) < 8.5f) { hitC = &c; stop = true; break; }
+            }
+            if (!stop) {
+                for (auto& e : g_game.enemies) {
+                    if (e.alive && dist2(px, py, e.x, e.y) < (e.isBoss ? 14.0f : 9.0f)) { hitE = &e; stop = true; break; }
                 }
             }
-            for (auto& c : g_game.crates) {
-                if (!c.alive) continue;
-                float dx = c.x - actor.state.x, dy = c.y - actor.state.y;
-                float along = dx * cosA + dy * sinA;
-                float perp = std::fabs(-sinA * dx + cosA * dy);
-                if (along >= 0.0f && along <= reach + 9.0f && perp <= 9.0f) smashCrate(c);
+            if (stop) { endX = px; endY = py; break; }
+        }
+        actor.beamEndX = endX;
+        actor.beamEndY = endY;
+        actor.beamFxAccumMs += dt;
+        if (actor.beamFxAccumMs >= 95.0f) { actor.beamFxAccumMs = 0.0f; spawnFireParticles(endX, endY, 1); }
+        if (hitC) { smashCrate(*hitC); triggerCameraShake(100.0f, phaserShake(0.008f)); }
+        if (hitE) {
+            hitE->burningMs = 3000.0f;
+            actor.beamDamageTickMs += dt;
+            if (actor.beamDamageTickMs >= 180.0f) {
+                actor.beamDamageTickMs -= 180.0f;
+                damageEnemy(*hitE, w->damage);
+                if (!hitE->alive) triggerCameraShake(100.0f, phaserShake(0.008f));
             }
+        } else {
+            actor.beamDamageTickMs = 120.0f;
         }
         actor.beamDrainAccumMs += dt;
         while (actor.beamDrainAccumMs >= 100.0f) {
@@ -972,7 +1208,7 @@ void updateHeldWeapons(LocalPlayerActor& actor, float dt) {
         actor.flameFxAccumMs += dt;
         if (actor.flameFxAccumMs >= 38.0f) {
             actor.flameFxAccumMs = 0.0f;
-            spawnFireParticles(actor.state.x + cosA * 18.0f, actor.state.y + sinA * 18.0f, 2);
+            fxHeldWeaponPulse(actor.state.x, actor.state.y, actor.state.aimAngle, false, reach, 2);
         }
         actor.flameDamageTickMs += dt;
         if (actor.flameDamageTickMs >= 250.0f) {
@@ -1005,18 +1241,23 @@ namespace {
 
 void spawnStarShatterShards(float x, float y, const std::string& ownerId, const std::string& excludeUid = "") {
     static const uint32_t pc[4] = { 0xffe066, 0xffd275, 0xffffff, 0xff9f1c };
+    struct P { float a, dist, s0, spin, dur; };
+    auto ps = std::make_shared<std::vector<P>>();
     for (int i = 0; i < 12; ++i) {
-        TransientFx fx;
-        fx.kind = TransientFx::Kind::Particle;
         float a = (2.0f * PI_F * i) / 12.0f + static_cast<float>((std::rand() % 40) - 20) * 0.01f;
-        float d = static_cast<float>(14 + std::rand() % 17);
-        fx.x = x; fx.y = y;
-        fx.vx = std::cos(a) * d / 0.3f; fx.vy = std::sin(a) * d / 0.3f;
-        fx.color = pc[i % 4];
-        fx.texKey = (i % 2 == 0) ? "particle_star" : "particle_spark";
-        fx.lifeMs = fx.maxLifeMs = 300.0f;
-        g_game.fxList.push_back(fx);
+        ps->push_back({ a, static_cast<float>(14 + std::rand() % 17), 0.9f + static_cast<float>(std::rand() % 46) * 0.01f,
+                        static_cast<float>((std::rand() % 361) - 180), 240.0f + static_cast<float>(std::rand() % 121) });
     }
+    fxSpawn(0.0f, 360.0f, 1, [=](float t) {
+        for (int i = 0; i < 12; ++i) {
+            const auto& p = (*ps)[i];
+            float e = easeQuadOut(fxProg(t, 0.0f, p.dur));
+            if (e >= 1.0f) continue;
+            float sc = fxLerp(p.s0, 0.25f, e);
+            g_gfx.drawSpriteKey((i % 2 == 0) ? "particle_star" : "particle_spark", x + std::cos(p.a) * p.dist * e,
+                                y + std::sin(p.a) * p.dist * e, 0, sc, sc, p.spin * e * PI_F / 180.0f, pc[i % 4], 1.0f - e);
+        }
+    });
     float baseA = static_cast<float>(std::rand() % 628) * 0.01f;
     for (int k = 0; k < 6; ++k) {
         float a = baseA + (2.0f * PI_F * k) / 6.0f + static_cast<float>((std::rand() % 30) - 15) * 0.01f;
@@ -1054,7 +1295,7 @@ void spawnEnemySporeBurst(float x, float y, float damage, uint32_t color) {
 }
 
 void spawnShockExplosion(float x, float y, const std::string& directHitUid) {
-    addCircleFx(x, y, 8.0f, 38.0f, 0x6ef3ff, 0xffffff, 210.0f);
+    fxRing(x, y, 8.0f, 38.0f, 0x6ef3ff, 0.35f, 0xffffff, 2.0f, 0.95f, 210.0f);
     spawnParticles(x, y, 0x6ef3ff, 7);
     for (auto& o : g_game.enemies) {
         if (!o.alive || o.uid == directHitUid) continue;
@@ -1066,9 +1307,32 @@ void spawnShockExplosion(float x, float y, const std::string& directHitUid) {
 }
 
 void spawnVoidUnderneath(float x, float y, float radius) {
-    addCircleFx(x, y + 3.0f, radius * 0.15f, radius, 0x070412, 0xff47b6, 430.0f);
-    addCircleFx(x, y + 3.0f, radius * 0.1f, radius * 0.65f, 0x3b0764, 0xc084fc, 430.0f);
     spawnParticles(x, y + 3.0f, 0xff47b6, 6);
+    fxSpawn(0.0f, 430.0f, 0, [=](float t) {
+        float sPool, sInner, a = 1.0f;
+        if (t < 110.0f) {
+            sPool = sInner = fxLerp(0.15f, 1.0f, easeBackOut(fxProg(t, 0.0f, 110.0f)));
+        } else {
+            float t2 = t - 110.0f;
+            auto yoyo = [](float tt) {
+                float u = std::min(tt, 300.0f);
+                float p = (u < 150.0f) ? u / 150.0f : (300.0f - u) / 150.0f;
+                return 1.0f - 0.22f * easeSineInOut(p);
+            };
+            sPool = 1.0f;
+            sInner = yoyo(t2);
+            if (t2 >= 160.0f) {
+                float p = easeQuadIn(fxProg(t2, 160.0f, 160.0f));
+                sPool = fxLerp(1.0f, 0.05f, p);
+                sInner = fxLerp(yoyo(160.0f), 0.05f, p);
+                a = 1.0f - p;
+            }
+        }
+        g_gfx.fillCircle(x, y + 3.0f, radius * sPool, 0x070412, 0.92f * a);
+        g_gfx.strokeCircle(x, y + 3.0f, radius * sPool, 2.0f, 0xff47b6, 0.9f * a);
+        g_gfx.fillCircle(x, y + 3.0f, radius * 0.65f * sInner, 0x3b0764, 0.55f * a);
+        g_gfx.strokeCircle(x, y + 3.0f, radius * 0.65f * sInner, 1.2f, 0xc084fc, 0.85f * a);
+    });
 }
 
 void dropMissedSyringe(const ActiveProjectile& pr, float dx, float dy) {
@@ -1688,49 +1952,88 @@ bool replayRemoteItemFx(const Net::Json& ev, const std::string& ownerId) {
     std::string wid = ev.get("weaponId").asString("");
     float x = static_cast<float>(ev.get("x").asNumber(88.0));
     float y = static_cast<float>(ev.get("y").asNumber(88.0));
-    if (wid == "heartdew_potion" || wid == "fairy_dust" || wid == "moonmilk" || wid == "starlight_brew" ||
-        wid == "starlight_flask" || wid == "everheart_elixir" || wid == "titan_shroom" ||
-        wid == "lucky_backpack" || wid == "gravity_jar" || wid == "chrono_hourglass") {
-        g_audio.playSfx(SfxId::Heal);
-        spawnParticles(x, y, 0x66ffd9, 10);
+    const bool hasT = ev.has("tx") && ev.has("ty");
+    float tx = static_cast<float>(ev.get("tx").asNumber(x));
+    float ty = static_cast<float>(ev.get("ty").asNumber(y));
+    struct Simple { const char* id; SfxId sfx; uint32_t col; int n; };
+    static const Simple simple[] = {
+        { "heartdew_potion", SfxId::Heal, 0xff5d8f, 8 },   { "fairy_dust", SfxId::Heal, 0x66ffd9, 6 },
+        { "moonmilk", SfxId::Pickup, 0x70f8ff, 6 },        { "starlight_brew", SfxId::Heal, 0x6ef3ff, 10 },
+        { "starlight_flask", SfxId::Heal, 0xffe066, 14 },  { "everheart_elixir", SfxId::Heal, 0xff75c3, 12 },
+        { "titan_shroom", SfxId::Unlock, 0xff9f1c, 14 },   { "lucky_backpack", SfxId::Unlock, 0xffe066, 12 },
+        { "gravity_jar", SfxId::Unlock, 0x7c3aed, 16 },
+    };
+    for (const auto& s : simple) {
+        if (wid == s.id) { g_audio.playSfx(s.sfx); spawnParticles(x, y, s.col, s.n); return true; }
+    }
+    if (wid == "chrono_hourglass") {
+        g_audio.playSfx(SfxId::Unlock);
+        for (const auto& e : g_game.enemies) if (e.alive) spawnParticles(e.x, e.y, 0x6ef3ff, 6);
         return true;
     }
     if (wid == "blink_scroll" || wid == "swap_orb") {
         g_audio.playSfx(SfxId::Pickup);
-        spawnParticles(x, y, 0xc084fc, 10);
-        if (ev.has("tx")) spawnParticles(static_cast<float>(ev.get("tx").asNumber(x)), static_cast<float>(ev.get("ty").asNumber(y)), 0x6ef3ff, 10);
+        spawnParticles(x, y, wid == "blink_scroll" ? 0xc084fc : 0xf49ac1, 10);
+        if (hasT) spawnParticles(tx, ty, 0x6ef3ff, wid == "blink_scroll" ? 12 : 10);
         return true;
     }
     if (wid == "grappling_hook") {
+        if (!hasT) return true;
+        fxGrappleLine(x, y, tx, ty);
+        if (ev.get("roll").asInt(0) != 0) spawnParticles(tx, ty, 0xcbd5e1, 6);
         g_audio.playSfx(SfxId::GrappleHit);
         return true;
     }
     if (wid == "meteor_whistle") {
-        g_audio.playSfx(SfxId::MeteorCrash);
-        addCircleFx(x, y, 8.0f, 30.0f, 0xff4500, 0xffe066, 320.0f);
-        spawnFireParticles(x, y, 6);
+        fxMeteor(x, y, nullptr);
         return true;
     }
-    if (wid == "decoy_plush") {
-        TransientFx dfx; dfx.kind = TransientFx::Kind::Decoy; dfx.x = x; dfx.y = y;
-        dfx.lifeMs = 2600.0f; dfx.maxLifeMs = 2600.0f; dfx.visualOnlyBomb = true;
-        g_game.fxList.push_back(dfx);
-        return true;
-    }
-    if (wid == "chaos_dice") {
-        int roll = static_cast<int>(ev.get("roll").asInt(0));
-        if (roll == 3 && ev.has("tx")) {
-            float tx = static_cast<float>(ev.get("tx").asNumber(x));
-            float ty = static_cast<float>(ev.get("ty").asNumber(y));
-            addLightningFx(tx, std::max(0.0f, ty - 90.0f), tx, ty);
-            g_audio.playSfx(SfxId::Explosion);
-        } else {
-            g_audio.playSfx(SfxId::Heal);
-            spawnParticles(x, y, 0xffe066, 10);
+    if (wid == "tiny_comet") {
+        for (int i = 0; i < 12; ++i) {
+            std::string oid = ownerId;
+            fxDelay(i * 20.0f, [oid]() {
+                float px, py;
+                if (!ownerPosition(oid, px, py)) return;
+                float cx = px + static_cast<float>((std::rand() % 41) - 20) * 0.1f;
+                float cy = py + static_cast<float>((std::rand() % 41) - 20) * 0.1f;
+                fxSpawn(700.0f, 400.0f, 0, [=](float t) {
+                    float a = 1.0f - fxProg(t, 0.0f, 400.0f);
+                    g_gfx.fillCircle(cx, cy, 2.8f, 0xffd275, 0.35f * a);
+                    g_gfx.fillCircle(cx, cy, 1.6f, 0xffe066, 0.9f * a);
+                    g_gfx.fillCircle(cx, cy, 0.8f, 0xffffff, 0.95f * a);
+                });
+            });
         }
         return true;
     }
-    (void)ownerId;
+    if (wid == "decoy_plush") {
+        g_audio.playSfx(SfxId::Pickup);
+        fxDecoyPlush(x, y, true);
+        return true;
+    }
+    if (wid == "chaos_dice") {
+        fxChaosDice(x, y);
+        int roll = static_cast<int>(ev.get("roll").asInt(0));
+        if (roll == 0) {
+            fxRing(x, y, 10.0f, 72.0f, 0x66ffd9, 0.16f, 0x66ffd9, 1.8f, 0.95f, 320.0f);
+            spawnParticles(x, y, 0x66ffd9, 10);
+            g_audio.playSfx(SfxId::Heal);
+        } else if (roll == 1) {
+            fxRing(x, y, 6.0f, 26.0f, 0xffe066, 0.25f, 0xffe066, 1.8f, 0.95f, 240.0f);
+            spawnParticles(x, y, 0xffe066, 8);
+            g_audio.playSfx(SfxId::Shoot);
+        } else if (roll == 2) {
+            fxRing(x, y, 8.0f, 30.0f, 0xff75c3, 0.22f, 0xff75c3, 1.8f, 0.95f, 340.0f);
+            spawnParticles(x, y, 0xff75c3, 12);
+            spawnParticles(x, y, 0xffe066, 6);
+            g_audio.playSfx(SfxId::Heal);
+        } else if (roll == 3 && hasT) {
+            fxSkyBolt(tx, ty);
+            spawnParticles(tx, ty, 0x6ef3ff, 14);
+            g_audio.playSfx(SfxId::Explosion);
+        }
+        return true;
+    }
     return false;
 }
 

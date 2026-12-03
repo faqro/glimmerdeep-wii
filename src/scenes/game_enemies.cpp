@@ -166,16 +166,8 @@ void killEnemy(ActiveEnemy& enemy) {
                 Inventory::consumeUse(lp.state.inventory, sidx, 1);
                 g_audio.playSfx(SfxId::Heal);
             }
-            if (lp.state.downed) {
-                lp.state.downed = false;
-                lp.state.hp = std::max(1, lp.state.maxHp / 2);
-                lp.invulnMs = 1500.0f;
-                lp.state.gx = g_game.currentRoom->gx; lp.state.gy = g_game.currentRoom->gy;
-                lp.state.x = 88.0f; lp.state.y = 88.0f;
-                showToast(lp.state.name + " was ripped from the earth!", 0x66ffd9);
-                break;
-            }
         }
+        reviveLongestDownedOnBossDefeat();
         return;
     }
 
@@ -234,6 +226,57 @@ void buildNyarDialogue(int fought, int beaten) {
     else if (fought > 0) t.push_back("You already know how this ends, " + name + ". Why return to be broken again?");
     g_game.nyarTauntIdx = 0;
     g_game.nyarTauntTimerMs = 6500.0f;
+}
+
+void reviveLongestDownedOnBossDefeat() {
+    if (!g_game.currentRoom) return;
+    if (g_localCoopActive) {
+        LocalPlayerActor* longest = nullptr;
+        for (auto& lp : g_game.localPlayers)
+            if (lp.state.downed && (!longest || lp.state.downedTimerMs < longest->state.downedTimerMs)) longest = &lp;
+        if (!longest) return;
+        float rx = 88.0f, ry = 88.0f;
+        for (const auto& lp : g_game.localPlayers) if (!lp.state.downed) { rx = lp.state.x; ry = lp.state.y; break; }
+        longest->state.downed = false;
+        longest->state.hp = std::min(longest->state.maxHp, std::max(1, longest->state.maxHp / 2));
+        longest->invulnMs = 1500.0f;
+        longest->state.gx = g_game.currentRoom->gx; longest->state.gy = g_game.currentRoom->gy;
+        longest->state.x = rx; longest->state.y = ry;
+        g_audio.playSfx(SfxId::Heal);
+        spawnParticles(rx, ry, 0x66ffd9, 12);
+        showToast(longest->state.name + " was ripped from the earth!", 0x66ffd9);
+        return;
+    }
+    if (g_net.mode == Net::Mode::Solo) return;
+
+    auto& self = g_game.curActor();
+    const RemotePlayerState* remoteLongest = nullptr;
+    std::string remoteId;
+    for (const auto& kv : g_game.remotePlayers)
+        if (kv.second.snap.downed && (!remoteLongest || kv.second.snap.downedTimerMs < remoteLongest->snap.downedTimerMs)) {
+            remoteLongest = &kv.second; remoteId = kv.first;
+        }
+    bool selfCandidate = self.state.downed;
+    if (!selfCandidate && !remoteLongest) return;
+    bool pickSelf = selfCandidate && (!remoteLongest || self.state.downedTimerMs <= remoteLongest->snap.downedTimerMs);
+    if (pickSelf) {
+        self.state.downed = false;
+        self.state.hp = std::min(self.state.maxHp, std::max(1, self.state.maxHp / 2));
+        self.invulnMs = 1500.0f;
+        g_game.spectateTargetId.clear();
+        playRipOutSelf(self, 0x66ffd9);
+        showToast("Ripped from the earth! (Half HP)", 0x66ffd9);
+    } else {
+        Net::Json ev = Net::Json::object();
+        ev.set("peerId", self.state.id);
+        ev.set("gx", remoteLongest->snap.gx); ev.set("gy", remoteLongest->snap.gy);
+        ev.set("kind", "revive"); ev.set("targetId", remoteId);
+        ev.set("amount", std::max(1, remoteLongest->snap.maxHp / 2)); ev.set("itemId", "boss_revive");
+        g_net.broadcastInteract(ev);
+        if (remoteLongest->snap.gx == g_game.currentRoom->gx && remoteLongest->snap.gy == g_game.currentRoom->gy)
+            playRipOutRemote(remoteId, 0x66ffd9);
+        showToast(remoteLongest->snap.name + " was ripped from the earth!", 0x66ffd9);
+    }
 }
 
 void startNyarlathotepSummon(bool broadcast) {
@@ -1284,7 +1327,14 @@ void updateEnemies(float dt) {
         float slowFactor = e.slowedMs > 0.0f ? 0.5f : 1.0f;
         if (e.windSlowMs > 0.0f) { e.windSlowMs = std::max(0.0f, e.windSlowMs - dt); if (e.windSlowMs > 0.0f) slowFactor *= 0.35f; }
         if (e.frostSlowMs > 0.0f) { e.frostSlowMs = std::max(0.0f, e.frostSlowMs - dt); if (e.frostSlowMs > 0.0f) slowFactor *= 0.5f; }
-        if (e.slowedMs > 0.0f) e.slowedMs = std::max(0.0f, e.slowedMs - dt);
+        if (e.slowedMs > 0.0f) {
+            e.slowedMs = std::max(0.0f, e.slowedMs - dt);
+            bool moving = e.dashingMs > 0.0f || std::fabs(e.vx) > 4.0f || std::fabs(e.vy) > 4.0f;
+            if (e.slowedMs > 0.0f && moving) {
+                e.slowFxMs += dt;
+                if (e.slowFxMs >= 140.0f) { e.slowFxMs = 0.0f; spawnSlimeDropParticle(e.x, e.y); }
+            } else if (e.slowedMs <= 0.0f) e.slowFxMs = 0.0f;
+        }
 
         float angle = std::atan2(py - e.y, px - e.x);
         float dist = dist2(e.x, e.y, px, py);
@@ -1458,7 +1508,8 @@ static void drawNyarBody(const ActiveEnemy& e) {
     }
 }
 
-void renderEnemiesAndBossFx() {
+void renderEnemiesAndBossFx(const std::function<void(float, std::function<void()>)>& queueDraw) {
+    queueDraw(2000.0f, []() {
     for (const auto& th : g_game.everheartThorns) {
         if (!th.erupted) {
             float prog = 1.0f - std::max(0.0f, th.timerMs) / 700.0f;
@@ -1475,10 +1526,13 @@ void renderEnemiesAndBossFx() {
         g_gfx.strokeCircle(pu.x, pu.y, pu.radius, 3.0f, 0xff47b6, alpha * 0.85f);
         g_gfx.strokeCircle(pu.x, pu.y, pu.radius, 1.2f, 0xffffff, alpha * 0.7f);
     }
+    });
 
     int eFrame = (static_cast<int>(g_game.elapsedMs / 280.0f) % 2);
     for (const auto& e : g_game.enemies) {
         if (!e.alive) continue;
+        const bool nyar = e.isBoss && e.defId == "nyarlathotep";
+        queueDraw(nyar ? 3000.0f : e.y + 4.0f, [&e, eFrame]() {
         std::string key = e.isBoss ? ("boss_" + e.defId)
                                    : (e.defId == "tutorial_dummy" ? "enemy_sleepy_mushroom" : ("enemy_" + e.defId));
         float sc = e.isElite ? 1.35f : 1.0f;
@@ -1494,17 +1548,32 @@ void renderEnemiesAndBossFx() {
 
         if (e.isBoss && e.defId == "nyarlathotep") {
             drawNyarBody(e);
-            continue;
+            return;
         }
         g_gfx.drawSpriteKey(key.c_str(), e.x, e.y, eFrame, sc, sc, 0.0f, tint, 1.0f, e.flipX, 0.5f, 0.5f, BlendMode::Alpha, tm);
+        });
+        if (nyar) continue;
+        queueDraw(5000.0f, [&e]() {
 
         if (e.frozenMs > 0.0f) {
-            g_gfx.fillRect(e.x - 9.0f, e.y - 9.0f, 18.0f, 18.0f, 0x9bf6ff, 0.45f);
-            g_gfx.strokeRect(e.x - 9.0f, e.y - 9.0f, 18.0f, 18.0f, 1.0f, 0xe0f2fe, 0.9f);
+            float h = e.isBoss ? 15.0f : 10.0f;
+            float L = e.x - h, T = e.y - h;
+            g_gfx.fillRect(L, T, h * 2.0f, h * 2.0f, 0x7dd3fc, 0.36f);
+            g_gfx.strokeRect(L, T, h * 2.0f, h * 2.0f, 1.4f, 0xe0f2fe, 0.9f);
+            g_gfx.drawLine(L + 2.0f, T + 2.0f, L + 6.0f, T + 2.0f, 1.0f, 0xffffff, 0.65f);
+            g_gfx.drawLine(L + 2.0f, T + 2.0f, L + 2.0f, T + 6.0f, 1.0f, 0xffffff, 0.65f);
+            if (e.iceHits >= 1) {
+                g_gfx.drawLine(L + 2.0f, T + 2.0f, e.x + 1.0f, e.y - 1.0f, 1.4f, 0x0c4a6e, 0.9f);
+                g_gfx.drawLine(e.x + 1.0f, e.y - 1.0f, e.x + h - 2.0f, e.y + h - 3.0f, 1.4f, 0x0c4a6e, 0.9f);
+                g_gfx.drawLine(e.x + 1.0f, e.y - 1.0f, e.x - 2.0f, e.y + h - 2.0f, 1.4f, 0x0c4a6e, 0.9f);
+                g_gfx.drawLine(L + 3.0f, T + 2.0f, e.x + 2.0f, e.y - 1.0f, 1.0f, 0xffffff, 0.85f);
+            }
         }
         if (e.bubbledMs > 0.0f) {
-            g_gfx.fillCircle(e.x, e.y, 11.0f, 0xffb3e6, 0.3f);
-            g_gfx.strokeCircle(e.x, e.y, 11.0f, 1.0f, 0xffffff, 0.85f);
+            float br = e.isBoss ? 16.0f : 11.0f;
+            g_gfx.fillCircle(e.x, e.y, br, 0x6ef3ff, 0.24f);
+            g_gfx.strokeCircle(e.x, e.y, br, 1.3f, 0xa5f3fc, 0.9f);
+            g_gfx.fillCircle(e.x - 3.0f, e.y - 4.0f, 2.0f, 0xffffff, 0.75f);
         }
         if (e.isBoss && e.defId == "crystal_guardian") {
             float ox[3], oy[3], oa[3];
@@ -1527,6 +1596,7 @@ void renderEnemiesAndBossFx() {
                 g_gfx.drawLine(e.x, e.y, g_game.witchEndX, g_game.witchEndY, 1.2f, 0xffffff, 1.0f);
             }
         }
+        });
     }
 }
 
