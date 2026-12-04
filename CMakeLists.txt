@@ -2,34 +2,25 @@ cmake_minimum_required(VERSION 3.21)
 project(glimmerdeep_wii VERSION 1.8.8 LANGUAGES C CXX)
 
 if(NOT WII)
-    message(FATAL_ERROR "Configure with Wiistero's WiiToolchain.cmake: -DCMAKE_TOOLCHAIN_FILE=<wiistero>/cmake/WiiToolchain.cmake")
+    message(FATAL_ERROR "Configure with the Wii toolchain file: -DCMAKE_TOOLCHAIN_FILE=cmake/WiiToolchain.cmake")
 endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# Use sibling wiistero checkout if present (and its cached deps) unless overridden
-if(NOT DEFINED FETCHCONTENT_SOURCE_DIR_WIISTERO AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../wiistero/CMakeLists.txt")
-    set(FETCHCONTENT_SOURCE_DIR_WIISTERO "${CMAKE_CURRENT_SOURCE_DIR}/../wiistero" CACHE PATH "" FORCE)
+# Wiistero: the pre-built wii-ppc pack from the faqro/wiistero-homebrew release (downloaded and checked against the SHA-256
+# below; nothing is compiled). To change version: set the tag and the `archive.sha256` of the release's wiistero-<version>-wii-ppc.pack.json.
+set(WIISTERO_TAG    "v0.27.0a4"  CACHE STRING "Release tag of faqro/wiistero-homebrew to use")
+set(WIISTERO_SHA256 "f316af940060fedf9f943dad34a4c6f3f26e88c6045fb3b666e3229d4cf3bf0e" CACHE STRING "SHA-256 of that release's wii-ppc archive")
+set(WIISTERO_PACK_DIR "" CACHE PATH "An already unpacked wii-ppc pack to use instead of downloading one (for example a local build)")
+if(WIISTERO_PACK_DIR)
+    find_package(wiistero CONFIG REQUIRED PATHS "${WIISTERO_PACK_DIR}/cmake" NO_DEFAULT_PATH)
+else()
+    include(cmake/WiisteroFetch.cmake)
+    wiistero_use_prebuilt(TARGET wii-ppc GIT https://github.com/faqro/wiistero-homebrew
+                          TAG ${WIISTERO_TAG} SHA256 ${WIISTERO_SHA256})
 endif()
-if(NOT DEFINED FETCHCONTENT_SOURCE_DIR_MBEDTLS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../wiistero/build/_deps/mbedtls-src/CMakeLists.txt")
-    set(FETCHCONTENT_SOURCE_DIR_MBEDTLS "${CMAKE_CURRENT_SOURCE_DIR}/../wiistero/build/_deps/mbedtls-src" CACHE PATH "" FORCE)
-endif()
-if(NOT DEFINED FETCHCONTENT_SOURCE_DIR_LIBDATACHANNEL AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../wiistero/build/_deps/libdatachannel-src/CMakeLists.txt")
-    set(FETCHCONTENT_SOURCE_DIR_LIBDATACHANNEL "${CMAKE_CURRENT_SOURCE_DIR}/../wiistero/build/_deps/libdatachannel-src" CACHE PATH "" FORCE)
-endif()
-
-set(WIISTERO_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(WIISTERO_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
-set(WIISTERO_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-set(WIISTERO_BUILD_HARDWARE_TEST OFF CACHE BOOL "" FORCE)
-
-include(FetchContent)
-FetchContent_Declare(wiistero
-    GIT_REPOSITORY https://github.com/faqro/wiistero.git
-    GIT_TAG        main)
-FetchContent_MakeAvailable(wiistero)
 
 file(GLOB_RECURSE GAME_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"

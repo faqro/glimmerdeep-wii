@@ -21,12 +21,18 @@ Port of [the original game built in Phaser](https://github.com/faqro/glimmerdeep
    node tools/extract_phaser_assets.mjs
    python tools/pack_wii_assets.py
    ```
-2. Configure and build with devkitPPC:
+2. Configure and build with devkitPPC (devkitPro `wii-dev`, `DEVKITPRO` set, CMake 3.21+):
    ```sh
-   cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=../wiistero/cmake/WiiToolchain.cmake
+   cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=cmake/WiiToolchain.cmake
    cmake --build build -j
    ```
    Output: `build/boot.dol`
 
+Wiistero is **not built** here: the configure step downloads the pre-built `wii-ppc` pack of release [`v0.27.0a4`](https://github.com/faqro/wiistero-homebrew/releases/tag/v0.27.0a4)
+from [faqro/wiistero-homebrew](https://github.com/faqro/wiistero-homebrew), checks it against the SHA-256 pinned in `CMakeLists.txt` and links it (network access needed on the first configure;
+the pack is cached in the build directory). To use another release, change `WIISTERO_TAG` and `WIISTERO_SHA256` (the `archive.sha256` field of that release's
+`wiistero-<version>-wii-ppc.pack.json`), or pass `-DWIISTERO_PACK_DIR=<an unpacked pack>` to use a pack you already have (for example one built from a local `wiistero-homebrew`).
+`cmake/WiiToolchain.cmake` and `cmake/WiisteroFetch.cmake` are copies of the toolchain file and fetch helper from the Wiistero repositories (v0.27.0a4).
+
 ## Releases
-Publishing a GitHub Release runs [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds `boot.dol` in the pinned `devkitpro/devkitppc` container (it checks out Wiistero for the toolchain file and networking library) and attaches `glimmerdeep-wii.zip` (Homebrew Channel layout: `apps/glimmerdeep/{boot.dol,meta.xml}` plus `glimmerdeep/cacert.pem`) and `glimmerdeep-wii-boot.dol` to the release. The workflow can also be run manually (`workflow_dispatch`) to get the build as an artifact. Copy the `apps` and `glimmerdeep` folders to the root of your SD card.
+Publishing a GitHub Release runs [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds `boot.dol` in the pinned `devkitpro/devkitppc` container (Wiistero is the pinned pre-built pack, downloaded during configure) and attaches `glimmerdeep-wii.zip` (Homebrew Channel layout: `apps/glimmerdeep/{boot.dol,meta.xml}` plus `glimmerdeep/cacert.pem`) and `glimmerdeep-wii-boot.dol` to the release. The workflow can also be run manually (`workflow_dispatch`) to get the build as an artifact. Copy the `apps` and `glimmerdeep` folders to the root of your SD card.

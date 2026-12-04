@@ -8,11 +8,6 @@ on:
 permissions:
   contents: write
 
-env:
-  # Wiistero provides the Wii toolchain file and the co-op networking library (CMakeLists.txt picks up the sibling checkout).
-  WIISTERO_REPO: https://github.com/faqro/wiistero.git
-  WIISTERO_REF: main
-
 jobs:
   build-wii:
     runs-on: ubuntu-latest
@@ -23,15 +18,10 @@ jobs:
       - name: Install packaging tools
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends git zip curl ca-certificates
+          apt-get install -y --no-install-recommends zip curl ca-certificates
 
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Fetch Wiistero (toolchain + co-op networking library)
-        run: |
-          git clone --depth 1 --branch "$WIISTERO_REF" "$WIISTERO_REPO" ../wiistero
-          git -C ../wiistero rev-parse HEAD
 
       - name: Stamp version from release tag
         if: github.event_name == 'release'
@@ -41,10 +31,12 @@ jobs:
           sed -i "s|<release_date>.*</release_date>|<release_date>$(date -u +%Y%m%d%H%M%S)</release_date>|" meta.xml
           grep -E "<version>|<release_date>" meta.xml
 
+      # CMakeLists.txt downloads the pinned pre-built Wiistero wii-ppc pack from the faqro/wiistero-homebrew release
+      # (tag and SHA-256 are set there); nothing of Wiistero is compiled here.
       - name: Configure
         run: |
           cmake -S . -B build \
-                -DCMAKE_TOOLCHAIN_FILE=../wiistero/cmake/WiiToolchain.cmake \
+                -DCMAKE_TOOLCHAIN_FILE=cmake/WiiToolchain.cmake \
                 -DCMAKE_BUILD_TYPE=Release
 
       - name: Build boot.dol

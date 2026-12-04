@@ -1,0 +1,15 @@
+I want you to port the Phaser game to Wii. This should be a near 1:1 port, with only unnecessary features removed (i.e. smartphone controllers, CRT scanlines, keyboard controls, etc). Note that skins/pets should still be implemented, and free to use for users of the Wii version of the game.
+
+Wii pointer controls should be supported in all main menus (main menu, settings, etc).
+In terms of in-game controls, there are three supported controls:
+- Wiimote + Nunchuk. Movement mapped to D-pad, aiming mapped to nunchuk joystick, attack mapped to Z, interact mapped to A, drop item mapped to C, dodge/dash mapped to B, inventory scrolling mapped to plus and minus, map view mapped to 1, pause mapped to 2.
+- Classic Controller (identical to Phaser's twin-stick controls, for the Wii Classic Controller and Wii Classic Controller Pro)
+- Gamecube Controller, using the Wii's built-in Gamecube ports on supported Wiis (Twin-stick, but attack mapped to A, interact mapped to B, dodge mapped to Z, drop item mapped to X, map mapped to Y, start button mapped to pause)
+
+Note that for local co-op games, each player should be able to select a seperate control scheme from the local co-op party menu (the same place they choose a skin). The game should support both local co-op and online co-op (via Wiistero). The UI, layout, menus, and in-game elements should be as close as possible to that of the TV exports for the Phaser version.
+
+You should implement the Wii port of the game using devkitPPC + libogc. Note that the Wii supports both 4:3 and 16:9 resolutions, so you will have to adjust the game accordingly. Also keep in mind the game uses pixel-art, so nearest-neighbour scaling is preferred when possible.
+
+Dolphin emulator is installed to aid in testing and helping drive development. In addition to game function, verify interoperability and multiplayer functionality.
+
+This should not be a direct port of the 3DS version, since a lot of the UI elements, layout, etc, diverges heavily (this is closer to a 1:1 port of the Phaser version, than the 3DS version is)
