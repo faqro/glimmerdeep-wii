@@ -53,9 +53,7 @@ public:
         // Pointer hover & click
         if (m.pointerValid) {
             float ox = g_gfx.menuOffsetX();
-            bool hasLog = !opts_.logLines.empty();
-            float boxY = hasLog ? 170.0f : 142.0f;
-            float keyStartY = boxY - 12.0f;
+            float keyStartY = keyStartY_();
 
             for (int r = 0; r < static_cast<int>(rows.size()); ++r) {
                 const auto& rkeys = rows[r];
@@ -147,7 +145,7 @@ public:
         g_gfx.drawText(ox + 180.0f, inputY, disp, 8.0f, 0xffe066, 0.5f, 0.5f);
 
         const auto& rows = getRows();
-        float keyStartY = inputY + 24.0f;
+        float keyStartY = keyStartY_();
         for (int r = 0; r < static_cast<int>(rows.size()); ++r) {
             const auto& rkeys = rows[r];
             int n = static_cast<int>(rkeys.size());
@@ -175,6 +173,15 @@ public:
     }
 
 private:
+    // Centre line of the first key row. Shared by render() and the pointer hit-test so they cannot drift apart:
+    // panel top + title offset (13) + input box offset (18) + gap to the first row (24).
+    float keyStartY_() const {
+        bool hasLog = !opts_.logLines.empty();
+        float panelY = hasLog ? 156.0f : 135.0f;
+        float panelH = hasLog ? 174.0f : 158.0f;
+        return panelY - panelH * 0.5f + 13.0f + 18.0f + 24.0f;
+    }
+
     std::vector<std::vector<std::string>> getRows() const {
         std::vector<std::vector<std::string>> rows;
         rows.push_back({ "1","2","3","4","5","6","7","8","9","0" });
