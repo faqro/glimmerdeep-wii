@@ -37,7 +37,7 @@ bool areAllLevel7ChambersCleared() {
 }
 
 void spawnEnemyEntity(const std::string& uid, const std::string& defId, float x, float y,
-                      float hp, float maxHp, bool isElite, bool isBoss) {
+                      float hp, float maxHp, bool isElite, bool isBoss, bool spawnIn) {
     ActiveEnemy e;
     e.uid = uid;
     e.defId = defId;
@@ -75,11 +75,15 @@ void spawnEnemyEntity(const std::string& uid, const std::string& defId, float x,
     e.damage = dmg;
     e.attackCooldownMs = atkCd;
     e.aiTimerMs = static_cast<float>(300 + (std::rand() % 600));
+    if (spawnIn && defId != "tutorial_dummy" && defId != "nyarlathotep") {
+        e.spawnTotalMs = isBoss ? BOSS_SPAWN_IN_MS : ENEMY_SPAWN_IN_MS;
+        e.spawnInMs = e.spawnTotalMs;
+    }
     g_game.enemies.push_back(e);
 }
 
 void damageEnemy(ActiveEnemy& enemy, float dmg, bool hasKb, float kbAngle) {
-    if (!enemy.alive) return;
+    if (!enemy.alive || enemy.spawnInMs > 0.0f) return;
     g_game.hurtAnyEnemy = true;
     if (g_game.curPlayer().name == "ADMIN" || g_net.localName == "ADMIN") {
         dmg = std::max(dmg, enemy.hp + 1.0f);
@@ -148,6 +152,7 @@ void killEnemy(ActiveEnemy& enemy) {
         g_game.currentRoom->bossDefeated = true;
         g_game.currentRoom->cleared = true;
         g_game.currentRoom->doorsLocked = false;
+        if (syncAnvilDoors()) showToast("Stone grinds somewhere on the floor...", 0x9ca3af);
         g_audio.playSfx(SfxId::BossDead);
         g_audio.stopBossLaughLoop();
         g_audio.setMusicTrack((g_game.levelIndex == 6) ? MusicTrack::DarkCave : MusicTrack::Normal);
@@ -1192,6 +1197,7 @@ void finishDash(ActiveEnemy& e) {
 }
 
 void applyContactDamage(ActiveEnemy& e) {
+    if (e.spawnInMs > 0.0f) return;
     float hitDist = e.isBoss ? 20.0f : 12.0f;
     for (auto& lp : g_game.localPlayers) {
         if (lp.state.downed) continue;
@@ -1212,8 +1218,15 @@ void applyContactDamage(ActiveEnemy& e) {
 
 } // namespace
 
+// Ticks the fade/grow-in; the enemy stays inert and untouchable until it finishes.
+static void updateEnemySpawnIn(ActiveEnemy& e, float dt) {
+    e.spawnInMs = std::max(0.0f, e.spawnInMs - dt);
+    e.vx = e.vy = 0.0f;
+}
+
 int getCrystalShieldOrbs(const ActiveEnemy& e, float ox[3], float oy[3], float oa[3]) {
     if (!e.isBoss || e.defId != "crystal_guardian") return 0;
+    if (e.spawnInMs > 0.0f) return 0; // the orbs appear when the entrance ends
     bool p2 = e.hp < e.maxHp * 0.5f || e.phase == 2;
     int n = p2 ? 3 : 2;
     float r = p2 ? 24.0f : 23.0f;
@@ -1243,6 +1256,7 @@ void updateEnemies(float dt) {
             if (!e.alive) continue;
             e.hitFlashMs = std::max(0.0f, e.hitFlashMs - dt);
             e.lastLocalHitAgoMs += dt;
+            if (e.spawnInMs > 0.0f) { updateEnemySpawnIn(e, dt); continue; }
             float lerp = 1.0f - std::exp(-dt * 0.022f);
             float dx = e.targetX - e.x, dy = e.targetY - e.y;
             if (std::fabs(dx) > 48.0f || std::fabs(dy) > 48.0f) { e.x = e.targetX; e.y = e.targetY; }
@@ -1284,6 +1298,8 @@ void updateEnemies(float dt) {
         e.lastLocalHitAgoMs += dt;
 
         if (e.defId == "tutorial_dummy") continue;
+
+        if (e.spawnInMs > 0.0f) { updateEnemySpawnIn(e, dt); continue; }
 
         if (e.burningMs > 0.0f) {
             e.burningMs -= dt;
@@ -1401,7 +1417,7 @@ void updateEnemies(float dt) {
     size_t n = g_game.enemies.size();
     for (size_t i = 0; i < n; ++i) {
         auto& a = g_game.enemies[i];
-        if (!a.alive || a.bubbledMs > 0.0f) continue;
+        if (!a.alive || a.bubbledMs > 0.0f || a.spawnInMs > 0.0f) continue;
         float sepX = 0.0f, sepY = 0.0f;
         for (size_t j = 0; j < n; ++j) {
             if (i == j) continue;
@@ -1508,6 +1524,213 @@ static void drawNyarBody(const ActiveEnemy& e) {
     }
 }
 
+namespace {
+
+float clamp01(float v) { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); }
+
+// Floor effects of each floor 1-6 boss entrance; a pure function of t (0 -> 1) drawn under the boss sprite.
+void drawBossSpawnFx(const ActiveEnemy& e, float t) {
+    const float cx = e.x;
+    const float cy = e.y + 4.0f;
+    const float fade = t > 0.85f ? std::max(0.0f, (1.0f - t) / 0.15f) : 1.0f;
+    const float eased = 1.0f - std::pow(1.0f - clamp01(t), 3.0f);
+
+    if (e.defId == "hollow_stag") {
+        // A column of moonlight, roots erupting from the soil, drifting leaves
+        float colH = 90.0f * clamp01(t / 0.3f);
+        g_gfx.fillRect(cx - 14.0f, cy - colH, 28.0f, colH, 0xcfe8ff, 0.22f * fade);
+        g_gfx.fillRect(cx - 5.0f, cy - colH, 10.0f, colH, 0xffffff, 0.3f * fade);
+        float open = clamp01(t / 0.25f);
+        if (open > 0.0f) g_gfx.fillEllipse(cx, cy, 22.0f * open, 8.0f * open, 0x0b1a2e, 0.55f * fade);
+        float grow = clamp01(t / 0.6f);
+        for (int i = 0; i < 8; ++i) {
+            float a = static_cast<float>(i) * PI_F / 4.0f + 0.35f;
+            float len = 30.0f * grow * (0.7f + 0.3f * static_cast<float>((i * 5) % 3) / 2.0f);
+            float px = cx, py = cy;
+            for (int seg = 1; seg <= 4; ++seg) {
+                float f = static_cast<float>(seg) / 4.0f;
+                float wig = std::sin(t * 9.0f + static_cast<float>(i) * 1.7f + static_cast<float>(seg)) * 3.0f * f;
+                float nx = cx + std::cos(a) * len * f - std::sin(a) * wig;
+                float ny = cy + std::sin(a) * len * f * 0.6f + std::cos(a) * wig * 0.6f;
+                float th = 3.0f - std::floor(f * 1.6f);
+                g_gfx.drawLine(px, py, nx, ny, th, seg % 2 == 0 ? 0x6b4a2b : 0x3b2a1a, 0.95f * fade);
+                px = nx; py = ny;
+            }
+        }
+        for (int i = 0; i < 12; ++i) {
+            float a = static_cast<float>(i) * 2.1f + t * 3.0f;
+            float r = 8.0f + static_cast<float>((i * 7) % 5) * 5.0f;
+            float lx = cx + std::cos(a) * r;
+            float ly = cy - 6.0f - std::fmod(t * 55.0f * (0.5f + static_cast<float>(i % 4) / 6.0f) + static_cast<float>(i) * 9.0f, 60.0f);
+            g_gfx.fillRect(std::round(lx), std::round(ly), 2.0f, 2.0f, i % 2 == 0 ? 0x86efac : 0x4ade80, 0.85f * fade);
+        }
+    } else if (e.defId == "crystal_guardian") {
+        // Crystal shards erupt around the spot and fold inward, ringed by a prism flash
+        static const uint32_t colors[4] = { 0xf9a8d4, 0x67e8f9, 0xc4b5fd, 0xfde68a };
+        float open = clamp01(t / 0.2f);
+        if (open > 0.0f) g_gfx.fillEllipse(cx, cy, 23.0f * open, 9.0f * open, 0x1e1b4b, 0.5f * fade);
+        for (int i = 0; i < 8; ++i) {
+            float a = static_cast<float>(i) * PI_F / 4.0f + t * 1.2f;
+            float r = 6.0f + 34.0f * (1.0f - eased);
+            float sx = cx + std::cos(a) * r;
+            float sy = cy - 4.0f + std::sin(a) * r * 0.6f;
+            float size = 8.0f * (1.0f - 0.55f * t) * clamp01(t / 0.15f);
+            g_gfx.fillTriangle(sx, sy - size, sx - size * 0.55f, sy + size * 0.5f, sx + size * 0.55f, sy + size * 0.5f,
+                               colors[i % 4], 0.9f * fade);
+            g_gfx.fillTriangle(sx, sy - size, sx - size * 0.2f, sy, sx + size * 0.15f, sy, 0xffffff, 0.6f * fade);
+        }
+        float rr = 12.0f + 70.0f * t;
+        g_gfx.strokeEllipse(cx, cy - 4.0f, rr * 0.5f, rr * 0.3f, 2.0f, colors[static_cast<int>(t * 12.0f) % 4], 0.6f * fade);
+    } else if (e.defId == "mothercap") {
+        // Spore puffs bloom outward, small caps pop up in a ring, spores drift up
+        float open = clamp01(t / 0.3f);
+        if (open > 0.0f) g_gfx.fillEllipse(cx, cy, 26.0f * open, 10.0f * open, 0x3b0a45, 0.45f * fade);
+        float ring = 8.0f + 30.0f * eased;
+        for (int i = 0; i < 10; ++i) {
+            float a = static_cast<float>(i) * PI_F * 2.0f / 10.0f + t * 0.8f;
+            g_gfx.fillCircle(cx + std::cos(a) * ring, cy - 6.0f + std::sin(a) * ring * 0.5f,
+                             3.0f + 2.0f * std::sin(t * 14.0f + static_cast<float>(i)), 0xe9d5ff, 0.45f * fade, 10);
+        }
+        for (int i = 0; i < 8; ++i) {
+            float a = static_cast<float>(i) * PI_F * 2.0f / 8.0f + 0.4f;
+            float pop = clamp01((t - 0.12f - static_cast<float>(i) * 0.04f) / 0.25f);
+            if (pop <= 0.0f) continue;
+            float px = cx + std::cos(a) * 30.0f;
+            float py = cy + std::sin(a) * 15.0f;
+            g_gfx.fillRect(std::round(px - 1.0f), std::round(py - 5.0f * pop), 2.0f, std::round(5.0f * pop), 0xfde68a, fade);
+            g_gfx.fillEllipse(px, py - 5.0f * pop, 4.5f * pop, 2.5f * pop, i % 2 == 0 ? 0xf472b6 : 0xc084fc, fade, 10);
+        }
+        for (int i = 0; i < 14; ++i) {
+            float a = static_cast<float>(i) * 1.9f;
+            float sx = cx + std::cos(a) * (6.0f + static_cast<float>((i * 11) % 28));
+            float sy = cy - std::fmod(t * 60.0f * (0.4f + static_cast<float>(i % 5) / 7.0f) + static_cast<float>(i) * 7.0f, 56.0f);
+            g_gfx.fillRect(std::round(sx), std::round(sy), 1.0f, 1.0f, 0xf5d0fe, 0.7f * fade);
+        }
+    } else if (e.defId == "sludge_empress") {
+        // A pool of acid sludge opens, bubbles and pops; the Empress surges out of it
+        float open = clamp01(t / 0.3f);
+        if (open > 0.0f) {
+            g_gfx.fillEllipse(cx, cy + 2.0f, 28.0f * open, 11.0f * open, 0x14532d, 0.9f * fade);
+            g_gfx.fillEllipse(cx, cy + 2.0f, 22.0f * open, 8.0f * open, 0x22c55e, 0.55f * fade);
+            g_gfx.strokeEllipse(cx, cy + 2.0f, 28.0f * open, 11.0f * open, 1.0f, 0x86efac, 0.9f * fade);
+        }
+        for (int i = 0; i < 8; ++i) {
+            float phase = std::fmod(t * 3.2f + static_cast<float>(i) * 0.37f, 1.0f);
+            float a = static_cast<float>(i) * 2.4f;
+            float bx = cx + std::cos(a) * (6.0f + static_cast<float>(i % 4) * 6.0f);
+            float by = cy + 2.0f + std::sin(a) * (2.0f + static_cast<float>(i % 3) * 2.0f);
+            g_gfx.strokeCircle(bx, by - phase * 4.0f, 1.0f + 3.5f * phase, 1.0f, 0xbbf7d0, (1.0f - phase) * fade, 12);
+        }
+        float drip = clamp01((t - 0.3f) / 0.5f);
+        for (int i = 0; i < 6; ++i) {
+            float dx = cx - 15.0f + static_cast<float>(i) * 6.0f;
+            float dl = (4.0f + static_cast<float>(i % 3) * 4.0f) * drip * (1.0f - clamp01((t - 0.8f) / 0.2f));
+            g_gfx.fillRect(dx, std::round(cy - 12.0f - dl), 2.0f, std::round(dl) + 1.0f, 0x4ade80, 0.9f * fade);
+        }
+    } else if (e.defId == "clockwork_witch") {
+        // A brass clock face and gear ring spin up on the floor, then a time-stop pulse
+        float open = clamp01(t / 0.25f);
+        float rx = 24.0f * open;
+        float ry = 24.0f * 0.6f * open;
+        if (open > 0.0f) {
+            g_gfx.fillEllipse(cx, cy, rx, ry, 0x451a03, 0.6f * fade);
+            g_gfx.strokeEllipse(cx, cy, rx, ry, 2.0f, 0xfbbf24, 0.95f * fade);
+        }
+        for (int i = 0; i < 12; ++i) {
+            float a = static_cast<float>(i) * PI_F / 6.0f;
+            g_gfx.drawLine(cx + std::cos(a) * rx * 0.82f, cy + std::sin(a) * ry * 0.82f,
+                           cx + std::cos(a) * rx * 0.97f, cy + std::sin(a) * ry * 0.97f, 1.0f, 0xfde68a, 0.9f * fade);
+        }
+        float minuteA = -PI_F / 2.0f + t * PI_F * 2.0f * 3.0f;
+        float hourA = -PI_F / 2.0f + t * PI_F * 2.0f * 0.5f;
+        g_gfx.drawLine(cx, cy, cx + std::cos(minuteA) * rx * 0.75f, cy + std::sin(minuteA) * ry * 0.75f, 2.0f, 0xfef3c7, fade);
+        g_gfx.drawLine(cx, cy, cx + std::cos(hourA) * rx * 0.45f, cy + std::sin(hourA) * ry * 0.45f, 2.0f, 0xf59e0b, fade);
+        for (int i = 0; i < 10; ++i) {
+            float a = static_cast<float>(i) * PI_F / 5.0f + t * 2.5f * (i % 2 == 0 ? 1.0f : -1.0f);
+            g_gfx.fillRect(std::round(cx + std::cos(a) * rx * 1.18f) - 1.0f, std::round(cy + std::sin(a) * ry * 1.18f) - 1.0f,
+                           3.0f, 3.0f, 0xb45309, 0.9f * fade);
+        }
+        if (t > 0.78f) {
+            float p = (t - 0.78f) / 0.22f;
+            g_gfx.strokeEllipse(cx, cy, 24.0f + 60.0f * p, (24.0f + 60.0f * p) * 0.6f, 2.0f, 0xfbbf24, (1.0f - p) * 0.9f);
+        }
+    } else if (e.defId == "withered_everheart") {
+        // Thorned, withered vines creep out while heartbeat rings thump across the floor
+        float creep = clamp01(t / 0.55f);
+        float open = clamp01(t / 0.2f);
+        if (open > 0.0f) g_gfx.fillEllipse(cx, cy, 25.0f * open, 9.0f * open, 0x1a0510, 0.6f * fade);
+        for (int i = 0; i < 10; ++i) {
+            float a = static_cast<float>(i) * PI_F * 2.0f / 10.0f + 0.2f;
+            float len = 34.0f * creep * (1.0f - 0.4f * clamp01((t - 0.7f) / 0.3f)) *
+                        (0.7f + 0.3f * static_cast<float>((i * 3) % 4) / 3.0f);
+            g_gfx.drawLine(cx, cy, cx + std::cos(a) * len, cy + std::sin(a) * len * 0.6f, 2.0f,
+                           i % 2 == 0 ? 0x3b0a24 : 0x581c3a, 0.95f * fade);
+            for (int k = 1; k <= 3; ++k) {
+                float f = static_cast<float>(k) / 4.0f;
+                float tx = cx + std::cos(a) * len * f;
+                float ty = cy + std::sin(a) * len * f * 0.6f;
+                g_gfx.drawLine(tx, ty, tx + std::cos(a + 1.2f) * 3.0f, ty + std::sin(a + 1.2f) * 2.0f, 1.0f, 0x7f1d4e, 0.9f * fade);
+            }
+        }
+        static const float beatAt[3] = { 0.3f, 0.55f, 0.8f };
+        static const uint32_t beatColor[3] = { 0xff47b6, 0xf43f5e, 0xfda4af };
+        for (int b = 0; b < 3; ++b) {
+            float p = (t - beatAt[b]) / 0.2f;
+            if (p < 0.0f || p > 1.0f) continue;
+            float r = 8.0f + 34.0f * p;
+            g_gfx.strokeEllipse(cx, cy - 2.0f, r, r * 0.55f, 2.0f, beatColor[b], (1.0f - p) * 0.9f * fade);
+        }
+    }
+}
+
+struct BossSpawnSprite {
+    float alpha;
+    float sx, sy;       // scale multipliers
+    float cropTop;      // visible top fraction of the sprite
+    float sinkFrac;     // downward offset, in sprite heights
+};
+
+// How each floor 1-6 boss's body materialises (t runs 0 -> 1 over the spawn-in).
+BossSpawnSprite bossSpawnSprite(const ActiveEnemy& e, float t) {
+    BossSpawnSprite s{ clamp01((t - 0.2f) / 0.6f), 1.0f, 1.0f, 1.0f, 0.0f };
+    const float eased = 1.0f - std::pow(1.0f - t, 3.0f);
+    if (e.defId == "hollow_stag") {
+        // Scanned into existence from the antlers down by the moonlight
+        s.cropTop = clamp01((t - 0.25f) / 0.6f);
+        s.alpha = s.cropTop > 0.0f ? 1.0f : 0.0f;
+    } else if (e.defId == "crystal_guardian") {
+        // Assembles out of the shards with a prismatic flicker
+        s.alpha = clamp01((t - 0.3f) / 0.5f) * (std::sin(t * 70.0f) > -0.3f ? 1.0f : 0.45f);
+    } else if (e.defId == "mothercap") {
+        // Swells up like a mushroom with a wobble
+        float grow = 0.25f + 0.75f * eased;
+        float wobble = 0.14f * std::sin(t * 28.0f) * (1.0f - t);
+        s.sx = grow * (1.0f + wobble);
+        s.sy = grow * (1.0f - wobble);
+        s.alpha = clamp01((t - 0.1f) / 0.4f);
+    } else if (e.defId == "sludge_empress") {
+        // Rises out of the bubbling pool: the part below the pool surface stays hidden
+        s.cropTop = clamp01((t - 0.3f) / 0.62f);
+        s.alpha = s.cropTop > 0.0f ? 1.0f : 0.0f;
+        s.sinkFrac = 1.0f - s.cropTop;
+    } else if (e.defId == "clockwork_witch") {
+        // Skips into place frame by frame, like time stuttering
+        s.alpha = t < 0.35f ? 0.0f : (static_cast<int>(t * 16.0f) % 3 == 0 ? 0.3f : 1.0f);
+    } else if (e.defId == "withered_everheart") {
+        // Swells with three heartbeats
+        float pulse = 0.0f;
+        for (float b : { 0.3f, 0.55f, 0.8f }) pulse += std::exp(-(((t - b) / 0.05f) * ((t - b) / 0.05f)));
+        float grow = (0.7f + 0.3f * eased) * (1.0f + 0.12f * pulse);
+        s.sx = s.sy = grow;
+        s.alpha = clamp01((t - 0.1f) / 0.4f);
+    } else {
+        s.alpha = 0.25f + 0.75f * t;
+    }
+    return s;
+}
+
+} // namespace
+
 void renderEnemiesAndBossFx(const std::function<void(float, std::function<void()>)>& queueDraw) {
     queueDraw(2000.0f, []() {
     for (const auto& th : g_game.everheartThorns) {
@@ -1532,10 +1755,46 @@ void renderEnemiesAndBossFx(const std::function<void(float, std::function<void()
     for (const auto& e : g_game.enemies) {
         if (!e.alive) continue;
         const bool nyar = e.isBoss && e.defId == "nyarlathotep";
+        if (e.spawnInMs > 0.0f && !nyar) {
+            queueDraw(e.y + 3.0f, [&e]() {
+                float t = 1.0f - e.spawnInMs / e.spawnTotalMs;
+                if (e.isBoss) { drawBossSpawnFx(e, t); return; }
+                // Dark summoning circle under the feet: opens over the first 45%, holds, fades over the last 30%.
+                float full = e.isElite ? 13.0f : 10.0f;
+                float r = full * std::min(1.0f, t / 0.45f);
+                float fade = t > 0.7f ? std::max(0.0f, (1.0f - t) / 0.3f) : 1.0f;
+                if (r < 0.5f || fade <= 0.0f) return;
+                float cy = e.y + 4.0f;
+                g_gfx.fillEllipse(e.x, cy, r, r * 0.5f, 0x05030c, 0.85f * fade);
+                g_gfx.strokeEllipse(e.x, cy, r, r * 0.5f, 1.0f, 0x8b5cf6, 0.9f * fade);
+                g_gfx.strokeEllipse(e.x, cy, r * 0.6f, r * 0.3f, 1.0f, 0x6c5bb3, 0.8f * fade);
+            });
+        }
         queueDraw(nyar ? 3000.0f : e.y + 4.0f, [&e, eFrame]() {
         std::string key = e.isBoss ? ("boss_" + e.defId)
                                    : (e.defId == "tutorial_dummy" ? "enemy_sleepy_mushroom" : ("enemy_" + e.defId));
         float sc = e.isElite ? 1.35f : 1.0f;
+        float scX = sc, scY = sc;
+        float drawY = e.y;
+        float cropTop = 1.0f;
+        float alpha = 1.0f;
+        if (e.spawnInMs > 0.0f && e.isBoss && e.defId != "nyarlathotep") {
+            BossSpawnSprite bs = bossSpawnSprite(e, 1.0f - e.spawnInMs / e.spawnTotalMs);
+            alpha = bs.alpha;
+            scX = sc * bs.sx;
+            scY = sc * bs.sy;
+            cropTop = bs.cropTop;
+            if (bs.sinkFrac > 0.0f) {
+                Assets::TexId tid = Assets::findTexId(key.c_str());
+                if (tid != Assets::TexId::COUNT) {
+                    drawY += bs.sinkFrac * static_cast<float>(Assets::SPRITES[static_cast<int>(tid)].frameH) * scY;
+                }
+            }
+        } else if (e.spawnInMs > 0.0f) {
+            float t = 1.0f - e.spawnInMs / e.spawnTotalMs;
+            alpha = 0.25f + 0.75f * t;
+            scX = scY = sc * (0.4f + 0.6f * t);
+        }
         uint32_t tint = 0xffffff;
         TintMode tm = TintMode::Multiply;
         if (e.hitFlashMs > 0.0f) { tint = 0xffffff; tm = TintMode::Fill; }
@@ -1550,7 +1809,7 @@ void renderEnemiesAndBossFx(const std::function<void(float, std::function<void()
             drawNyarBody(e);
             return;
         }
-        g_gfx.drawSpriteKey(key.c_str(), e.x, e.y, eFrame, sc, sc, 0.0f, tint, 1.0f, e.flipX, 0.5f, 0.5f, BlendMode::Alpha, tm);
+        g_gfx.drawSpriteKey(key.c_str(), e.x, drawY, eFrame, scX, scY, 0.0f, tint, alpha, e.flipX, 0.5f, 0.5f, BlendMode::Alpha, tm, cropTop);
         });
         if (nyar) continue;
         queueDraw(5000.0f, [&e]() {

@@ -62,6 +62,165 @@ std::vector<ShopStockItem> generateMerchantStock(int levelIndex, SeededRandom& r
     return stock;
 }
 
+// 5x5 cell perfect maze inside the 9x9 interior; returns the wall tiles in row-major order.
+std::vector<std::pair<int, int>> generateMazeWalls(uint32_t roomSeed) {
+    SeededRandom rng(deriveSeed(roomSeed, 31337, 1));
+    const int N = 5;
+    std::vector<bool> visited(N * N, false), passageEast(N * N, false), passageSouth(N * N, false);
+    static const int steps[4][2] = { {0,-1},{1,0},{0,1},{-1,0} };
+    int start = rng.integer(0, N * N - 1);
+    visited[start] = true;
+    std::vector<int> stack = { start };
+    while (!stack.empty()) {
+        int cur = stack.back();
+        int cx = cur % N, cy = cur / N;
+        std::vector<int> options;
+        for (int d = 0; d < 4; ++d) {
+            int nx = cx + steps[d][0], ny = cy + steps[d][1];
+            if (nx < 0 || nx >= N || ny < 0 || ny >= N || visited[ny * N + nx]) continue;
+            options.push_back(d);
+        }
+        if (options.empty()) {
+            stack.pop_back();
+            continue;
+        }
+        int d = options[rng.integer(0, static_cast<int>(options.size()) - 1)];
+        int nx = cx + steps[d][0], ny = cy + steps[d][1];
+        if (d == 1) passageEast[cur] = true;
+        else if (d == 3) passageEast[ny * N + nx] = true;
+        else if (d == 2) passageSouth[cur] = true;
+        else passageSouth[ny * N + nx] = true;
+        visited[ny * N + nx] = true;
+        stack.push_back(ny * N + nx);
+    }
+
+    std::vector<std::pair<int, int>> walls;
+    for (int ty = 1; ty <= 9; ++ty) {
+        for (int tx = 1; tx <= 9; ++tx) {
+            bool oddX = (tx % 2) == 1;
+            bool oddY = (ty % 2) == 1;
+            if (oddX && oddY) continue;
+            if (!oddX && !oddY) {
+                walls.emplace_back(tx, ty);
+            } else if (!oddX) {
+                int cellLeft = ((ty - 1) / 2) * N + (tx / 2 - 1);
+                if (!passageEast[cellLeft]) walls.emplace_back(tx, ty);
+            } else {
+                int cellAbove = (ty / 2 - 1) * N + (tx - 1) / 2;
+                if (!passageSouth[cellAbove]) walls.emplace_back(tx, ty);
+            }
+        }
+    }
+    return walls;
+}
+
+// Layered on top of the finished layout with its own RNG (never the floor RNG); every version must make these exact calls.
+void placeMazeAndAnvilRooms(GeneratedFloor& floor, int levelIndex, uint32_t floorSeed) {
+    SeededRandom rng(deriveSeed(floorSeed, 9001, 5));
+    auto isEnemyRoom = [](const RoomData& r) {
+        return r.exists && (r.type == RoomType::Combat || r.type == RoomType::Hazard);
+    };
+    auto hasSecretConnection = [](const RoomData& r) {
+        const auto& c = r.connections;
+        return c.secretNorth || c.secretSouth || c.secretEast || c.secretWest;
+    };
+
+    if (levelIndex >= 1 && levelIndex <= 5) {
+        for (int y = 0; y < 6; ++y) {
+            for (int x = 0; x < 6; ++x) {
+                RoomData& r = floor.rooms[y][x];
+                if (isEnemyRoom(r) && rng.chance(0.04)) r.type = RoomType::Maze;
+            }
+        }
+    }
+
+    if (levelIndex < 2 || levelIndex > 5 || !rng.chance(0.36)) return;
+
+    std::vector<RoomData*> candidates;
+    for (int y = 0; y < 6; ++y) {
+        for (int x = 0; x < 6; ++x) {
+            RoomData& r = floor.rooms[y][x];
+            if (isEnemyRoom(r) && !hasSecretConnection(r)) candidates.push_back(&r);
+        }
+    }
+    rng.shuffle(candidates);
+
+    auto connectedWithout = [&](const RoomData* excluded) -> bool {
+        std::set<std::pair<int, int>> seen;
+        std::queue<std::pair<int, int>> queue;
+        seen.insert({0, 2});
+        queue.push({0, 2});
+        int expected = 0;
+        for (int y = 0; y < 6; ++y) {
+            for (int x = 0; x < 6; ++x) {
+                const RoomData& r = floor.rooms[y][x];
+                if (r.exists && r.type != RoomType::Secret && &r != excluded) expected++;
+            }
+        }
+        while (!queue.empty()) {
+            auto [x, y] = queue.front(); queue.pop();
+            const RoomData& r = floor.rooms[y][x];
+            struct Step { bool ok; int dx, dy; } steps[4] = {
+                {r.connections.north, 0, -1}, {r.connections.south, 0, 1},
+                {r.connections.east, 1, 0}, {r.connections.west, -1, 0}
+            };
+            for (const auto& s : steps) {
+                if (!s.ok) continue;
+                int nx = x + s.dx, ny = y + s.dy;
+                if (nx < 0 || nx >= 6 || ny < 0 || ny >= 6) continue;
+                const RoomData& nr = floor.rooms[ny][nx];
+                if (!nr.exists || &nr == excluded || nr.type == RoomType::Secret || seen.count({nx, ny})) continue;
+                seen.insert({nx, ny});
+                queue.push({nx, ny});
+            }
+        }
+        return static_cast<int>(seen.size()) == expected;
+    };
+
+    for (RoomData* candPtr : candidates) {
+        RoomData& cand = *candPtr;
+        if (!connectedWithout(&cand)) continue;
+
+        struct ParentOpt { int nx, ny; int pSecDir; int backDir; };
+        const ParentOpt opts[4] = {
+            {cand.gx, cand.gy - 1, 1, 0},
+            {cand.gx, cand.gy + 1, 0, 1},
+            {cand.gx + 1, cand.gy, 3, 2},
+            {cand.gx - 1, cand.gy, 2, 3},
+        };
+        std::vector<ParentOpt> validParents;
+        for (const auto& o : opts) {
+            if (o.nx < 0 || o.nx >= 6 || o.ny < 0 || o.ny >= 6) continue;
+            if ((o.nx == 0 && o.ny == 2) || (o.nx == 5 && o.ny == 2)) continue;
+            const RoomData& pr = floor.rooms[o.ny][o.nx];
+            if (pr.exists && pr.type != RoomType::Secret && !hasSecretConnection(pr)) validParents.push_back(o);
+        }
+        if (validParents.empty()) continue;
+
+        ParentOpt chosen = rng.pick(validParents);
+        RoomData& parent = floor.rooms[chosen.ny][chosen.nx];
+
+        if (cand.connections.north && cand.gy > 0 && floor.rooms[cand.gy - 1][cand.gx].exists) floor.rooms[cand.gy - 1][cand.gx].connections.south = false;
+        if (cand.connections.south && cand.gy < 5 && floor.rooms[cand.gy + 1][cand.gx].exists) floor.rooms[cand.gy + 1][cand.gx].connections.north = false;
+        if (cand.connections.east && cand.gx < 5 && floor.rooms[cand.gy][cand.gx + 1].exists) floor.rooms[cand.gy][cand.gx + 1].connections.west = false;
+        if (cand.connections.west && cand.gx > 0 && floor.rooms[cand.gy][cand.gx - 1].exists) floor.rooms[cand.gy][cand.gx - 1].connections.east = false;
+        cand.connections = RoomConnection{};
+
+        cand.type = RoomType::Anvil;
+        if (chosen.pSecDir == 0) parent.connections.secretNorth = true;
+        else if (chosen.pSecDir == 1) parent.connections.secretSouth = true;
+        else if (chosen.pSecDir == 2) parent.connections.secretEast = true;
+        else parent.connections.secretWest = true;
+        parent.anvilWall = true;
+
+        if (chosen.backDir == 0) cand.connections.north = true;
+        else if (chosen.backDir == 1) cand.connections.south = true;
+        else if (chosen.backDir == 2) cand.connections.east = true;
+        else cand.connections.west = true;
+        return;
+    }
+}
+
 void populateRoom(RoomData& room, const Data::BiomeConfig& biome, int levelIndex, SeededRandom& floorRng, int playerCount) {
     SeededRandom rng(room.seed);
     room.templateId = rng.integer(0, 5);
@@ -128,6 +287,26 @@ void populateRoom(RoomData& room, const Data::BiomeConfig& biome, int levelIndex
         l.x = 88.0f;
         l.y = 88.0f;
         room.loot.push_back(l);
+        return;
+    }
+
+    if (room.type == RoomType::Maze) {
+        room.cleared = true;
+        room.puzzleObstacles = generateMazeWalls(room.seed);
+        char uid[32];
+        std::snprintf(uid, sizeof(uid), "chest_%d_%d", room.gx, room.gy);
+        LootSpawnState l;
+        l.uid = uid;
+        l.kind = LootSpawnState::Kind::Chest;
+        l.x = 88.0f;
+        l.y = 88.0f;
+        room.loot.push_back(l);
+        return;
+    }
+
+    if (room.type == RoomType::Anvil) {
+        room.cleared = true;
+        room.anvilUsed = false;
         return;
     }
 
@@ -735,6 +914,8 @@ GeneratedFloor generateFloor(int levelIndex, uint32_t floorSeed, int playerCount
     for (size_t i = 0; i < normalRooms.size(); ++i) {
         normalRooms[i]->type = (i < combinedTypes.size()) ? combinedTypes[i] : RoomType::Combat;
     }
+
+    placeMazeAndAnvilRooms(floor, levelIndex, floorSeed);
 
     for (int y = 0; y < 6; ++y) {
         for (int x = 0; x < 6; ++x) {

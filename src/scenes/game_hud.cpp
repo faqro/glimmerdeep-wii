@@ -27,6 +27,7 @@ uint32_t roomMapColor(const RoomData& r, bool isCurrent, bool fullMap) {
     else if (r.type == RoomType::Merchant) col = 0x6ef3ffu;
     else if (r.type == RoomType::Healing) col = 0x66ffd9u;
     else if (r.type == RoomType::Treasure || r.type == RoomType::Secret) col = 0xffd275u;
+    else if (r.type == RoomType::Anvil) col = 0x9ca3afu;
     if (isCurrent) col = fullMap ? 0xffe066u : 0xffffffu;
     return col;
 }
@@ -37,7 +38,7 @@ void drawMinimap(float ox, float oy) {
         for (int x = 0; x < 6; ++x) {
             const auto& r = g_game.floor.rooms[y][x];
             if (!r.exists) continue;
-            if (r.type == RoomType::Secret && !r.secretRevealed && !r.visited) continue;
+            if ((r.type == RoomType::Secret || r.type == RoomType::Anvil) && !r.secretRevealed && !r.visited) continue;
             if (!r.visited && !isAdjacentToVisited(x, y)) continue;
             bool isCur = (r.gx == g_game.currentRoom->gx && r.gy == g_game.currentRoom->gy);
             g_gfx.fillRect(ox + x * 6.0f, oy + y * 6.0f, 5.0f, 5.0f, roomMapColor(r, isCur, false));
@@ -494,7 +495,7 @@ void renderHudAndOverlays() {
             for (int x = 0; x < 6; ++x) {
                 const auto& r = g_game.floor.rooms[y][x];
                 if (!r.exists) continue;
-                if (r.type == RoomType::Secret && !r.secretRevealed && !r.visited) continue;
+                if ((r.type == RoomType::Secret || r.type == RoomType::Anvil) && !r.secretRevealed && !r.visited) continue;
                 if (!r.visited && !isAdjacentToVisited(x, y)) continue;
                 float rx = mox + x * step, ry = moy + y * step;
                 if (r.connections.east) g_gfx.fillRect(rx + 14.0f, ry + 6.0f, 6.0f, 2.0f, 0x5d4e9e);

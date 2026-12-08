@@ -53,7 +53,8 @@ public:
         float originX = 0.5f,
         float originY = 0.5f,
         BlendMode blend = BlendMode::Alpha,
-        TintMode tintMode = TintMode::Multiply
+        TintMode tintMode = TintMode::Multiply,
+        float cropTopFrac = 1.0f // draw only the top fraction of the frame (0..1)
     );
 
     void drawSpriteSized(
@@ -83,7 +84,8 @@ public:
         float originX = 0.5f,
         float originY = 0.5f,
         BlendMode blend = BlendMode::Alpha,
-        TintMode tintMode = TintMode::Multiply
+        TintMode tintMode = TintMode::Multiply,
+        float cropTopFrac = 1.0f
     );
 
     // Pixel Font (matches Phaser PixelFont.ts)

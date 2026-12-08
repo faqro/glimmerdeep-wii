@@ -4,8 +4,8 @@
 
 namespace Data {
 
-enum class PetMoveStyle : uint8_t { Cat = 0, Dog, Bird, Hop, Float };
-enum class PetCategory : uint8_t { Cat = 0, Dog, Bird, Special };
+enum class PetMoveStyle : uint8_t { Cat = 0, Dog, Bird, Hop, Float, Crawl, Slither };
+enum class PetCategory : uint8_t { Cat = 0, Dog, Bird, Special, Rabbit, Reptile };
 
 struct PetDef {
     const char* id;
@@ -17,7 +17,7 @@ struct PetDef {
     float scale;
 };
 
-// All 24 pets are free and unlocked on Wii
+// All 29 pets are free and unlocked on Wii
 inline constexpr PetDef ALL_PETS[] = {
     { "tabby_cat",        "Tabby Cat",        PetCategory::Cat,     PetMoveStyle::Cat,   "Brisk orange tabby that darts around obstacles.", 96.0f, 1.0f },
     { "tuxedo_cat",       "Tuxedo Cat",       PetCategory::Cat,     PetMoveStyle::Cat,   "Dapper black-and-white kitty with golden eyes.",  96.0f, 1.0f },
@@ -43,7 +43,11 @@ inline constexpr PetDef ALL_PETS[] = {
     { "phantom_kitty",    "Phantom Kitty",    PetCategory::Special, PetMoveStyle::Float, "Spectral cyan cat that drifts effortlessly.",     94.0f, 1.0f },
     { "glimmer_slime",    "Glimmer Slime",    PetCategory::Special, PetMoveStyle::Hop,   "Bouncy amethyst crystal slime.",                  78.0f, 1.0f },
     { "toadstool_pal",    "Sporeling",        PetCategory::Special, PetMoveStyle::Dog,   "Waddling spotted mushroom buddy.",                72.0f, 1.0f },
-};
+        { "snow_bunny",       "Snow Bunny",       PetCategory::Rabbit,  PetMoveStyle::Hop,     "Fluffy white bunny with rosy ears and a cotton tail.", 82.0f, 1.0f },
+        { "cocoa_bunny",      "Cocoa Bunny",      PetCategory::Rabbit,  PetMoveStyle::Hop,     "Cheerful brown rabbit with a white belly and tail.", 84.0f, 1.0f },
+        { "lop_bunny",        "Lop Bunny",        PetCategory::Rabbit,  PetMoveStyle::Hop,     "Sleepy grey lop with floppy ears that bounce as it hops.", 80.0f, 1.0f },
+        { "sleepy_turtle",    "Sleepy Turtle",    PetCategory::Reptile, PetMoveStyle::Crawl,   "Moves incredibly slowly. It will get there eventually.", 11.0f, 1.0f },
+        { "garden_snake",     "Garden Snake",     PetCategory::Reptile, PetMoveStyle::Slither, "Slithers across the floor in lazy S-curves.",     70.0f, 1.0f },};
 inline constexpr int PET_COUNT = sizeof(ALL_PETS) / sizeof(ALL_PETS[0]);
 
 inline const PetDef* findPet(const std::string& id) {

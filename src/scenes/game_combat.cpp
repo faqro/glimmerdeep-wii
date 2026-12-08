@@ -70,7 +70,7 @@ void broadcastItemFx(const LocalPlayerActor& actor, const std::string& itemId,
 
 void damagePlayer(LocalPlayerActor& actor, int rawDmg, bool fromBurn) {
     if (actor.state.name == "ADMIN" || g_net.localName == "ADMIN") return;
-    if (actor.invulnMs > 0.0f || actor.dodgeMs > 0.0f || actor.state.downed) return;
+    if (actor.invulnMs > 0.0f || g_game.roomEntryGraceMs > 0.0f || actor.dodgeMs > 0.0f || actor.state.downed) return;
     if (!fromBurn && StatusEffects::has(actor.state.statusEffects, StatusEffectId::Giant)) return;
 
     int coreIdx = Inventory::hasArtifact(actor.state.inventory, "everheart_core");
@@ -103,7 +103,7 @@ void damagePlayer(LocalPlayerActor& actor, int rawDmg, bool fromBurn) {
     actor.state.hp = std::max(0, actor.state.hp - dmg);
     actor.invulnMs = 750.0f;
     actor.hitFlashMs = 120.0f;
-    g_audio.playSfx(SfxId::PlayerHurt);
+    g_audio.playSfx(actor.state.paletteId == "chicken_man" ? SfxId::Squeak : SfxId::PlayerHurt);
     triggerCameraShake(130.0f, 1.8f);
 
     if (actor.state.hp > 0) return;
@@ -190,7 +190,7 @@ void triggerStarBomb(float x, float y, bool visualOnly) {
     for (auto& c : g_game.crates) {
         if (c.alive && dist2(x, y, c.x, c.y) <= 68.0f) smashCrate(c);
     }
-    if (g_game.currentRoom && !g_game.currentRoom->secretRevealed) {
+    if (g_game.currentRoom && !g_game.currentRoom->secretRevealed && !g_game.currentRoom->anvilWall) {
         const auto& conn = g_game.currentRoom->connections;
         if ((conn.secretNorth && y < 44.0f) || (conn.secretSouth && y > 132.0f) ||
             (conn.secretWest && x < 44.0f) || (conn.secretEast && x > 132.0f)) {
@@ -871,7 +871,11 @@ void useConsumable(LocalPlayerActor& actor, int slotIdx) {
         else { actor.state.hp = std::min(actor.state.maxHp, actor.state.hp + 6); g_audio.playSfx(SfxId::Heal); }
     } else if (id == "lucky_backpack") {
         Inventory::consumeUse(actor.state.inventory, slotIdx, 1);
-        std::string gid = (actor.state.hp <= 4) ? "heartdew_potion" : "starstring_bow";
+        const RoomData* room = g_game.currentRoom;
+        const bool hasClosedCrackedWall = room && !room->secretRevealed && !room->anvilWall &&
+            (room->connections.secretNorth || room->connections.secretSouth ||
+             room->connections.secretEast || room->connections.secretWest);
+        std::string gid = hasClosedCrackedWall ? "star_bomb" : (actor.state.hp <= 4) ? "heartdew_potion" : "starstring_bow";
         InventoryItem granted = Inventory::createItemInstance(gid);
         Inventory::addItemToSlots(actor.state.inventory, slotIdx, granted);
         g_audio.playSfx(SfxId::Unlock);
@@ -881,9 +885,20 @@ void useConsumable(LocalPlayerActor& actor, int slotIdx) {
     } else if (id == "blink_scroll") {
         float destX = actor.state.x, destY = actor.state.y;
         float cosA = std::cos(actor.state.aimAngle), sinA = std::sin(actor.state.aimAngle);
+        const int lastTx = static_cast<int>(g_game.roomWidthPx) / 16 - 1, lastTy = static_cast<int>(g_game.roomHeightPx) / 16 - 1;
+        // Blinking passes through interior walls, blocks and crates, but never the room's outer walls; it only lands on open floor
+        auto inExteriorWall = [&](float x, float y) {
+            if (x < 16.0f || x > static_cast<float>(g_game.roomWidthPx) - 16.0f || y < 16.0f || y > static_cast<float>(g_game.roomHeightPx) - 16.0f) return true;
+            for (const auto& t : g_game.solidWallTiles) {
+                if (t.first != 0 && t.first != lastTx && t.second != 0 && t.second != lastTy) continue;
+                if (std::fabs(x - (t.first * 16.0f + 8.0f)) < 8.0f && std::fabs(y - (t.second * 16.0f + 8.0f)) < 8.0f) return true;
+            }
+            return false;
+        };
         for (float d = 4.0f; d <= 68.0f; d += 4.0f) {
             float cx = actor.state.x + cosA * d, cy = actor.state.y + sinA * d;
-            if (isPointSolid(cx, cy, true)) break;
+            if (inExteriorWall(cx, cy)) break;
+            if (isPointSolid(cx, cy, true)) continue;
             destX = cx; destY = cy;
         }
         broadcastItemFx(actor, id, actor.state.x, actor.state.y, true, destX, destY);

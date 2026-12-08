@@ -419,9 +419,10 @@ void GxRenderer::drawSprite(
     float originX,
     float originY,
     BlendMode blend,
-    TintMode tintMode
+    TintMode tintMode,
+    float cropTopFrac
 ) {
-    if (id >= Assets::TexId::COUNT || alpha <= 0.0f) return;
+    if (id >= Assets::TexId::COUNT || alpha <= 0.0f || cropTopFrac <= 0.0f) return;
     const auto& sp = Assets::SPRITES[static_cast<int>(id)];
     int fc = sp.frameCount > 0 ? sp.frameCount : 1;
     int f = ((frame % fc) + fc) % fc;
@@ -443,7 +444,10 @@ void GxRenderer::drawSprite(
     float ly0 = -originY * h;
     float lx1 = lx0 + w;
     float ly1 = ly0 + h;
-
+    if (cropTopFrac < 1.0f) {
+        ly1 = ly0 + h * cropTopFrac;
+        v1 = v0 + (v1 - v0) * cropTopFrac;
+    }
     float p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y;
     if (std::fabs(rotationRad) < 0.0001f) {
         p0x = x + lx0; p0y = y + ly0;
@@ -502,11 +506,12 @@ void GxRenderer::drawSpriteKey(
     float originX,
     float originY,
     BlendMode blend,
-    TintMode tintMode
+    TintMode tintMode,
+    float cropTopFrac
 ) {
     Assets::TexId id = Assets::findTexId(key);
     if (id != Assets::TexId::COUNT) {
-        drawSprite(id, x, y, frame, scaleX, scaleY, rotationRad, tintRgb, alpha, flipX, originX, originY, blend, tintMode);
+        drawSprite(id, x, y, frame, scaleX, scaleY, rotationRad, tintRgb, alpha, flipX, originX, originY, blend, tintMode, cropTopFrac);
     }
 }
 

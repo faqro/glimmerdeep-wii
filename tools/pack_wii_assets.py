@@ -18,6 +18,14 @@ OUT_DIR.mkdir(parents=True, exist_ok=True)
 # 1. Pack all sprites (except menu_splash) into a 512x512 (or 512x1024) atlas
 # ---------------------------------------------------------------------------
 manifest = json.loads((RAW_DIR / "manifest.json").read_text(encoding="utf-8"))
+# The 8 newer DLC skins come from extract_phaser_assets.mjs (or tools/extract_custom_skins.mjs, which needs no Electron)
+CUSTOM_SKIN_KEYS = [f"player_{s}" for s in (
+    "raider", "nyarlathotep", "emperor", "chicken_man", "banana_man", "biohazard",
+    "demoness", "flames")]
+CUSTOM_SKIN_KEYS += [f"pet_{p}" for p in ("snow_bunny", "cocoa_bunny", "lop_bunny", "sleepy_turtle", "garden_snake")]
+missing_skins = [k for k in CUSTOM_SKIN_KEYS if not any(e["key"] == k for e in manifest)]
+if missing_skins:
+    raise SystemExit(f"Missing sheets {missing_skins}: run tools/extract_custom_skins.mjs for skins, or update the Phaser repo and re-run extract_phaser_assets.mjs (required for pet_* sheets)")
 sprites = [e for e in manifest if e["key"] != "menu_splash"]
 
 # Sort tallest first for tight shelf packing
@@ -240,6 +248,22 @@ def synth_tone(segs, rate=22050):
             samples.append(s)
     return samples
 
+def synth_mix(layers, rate=22050):
+    # layers: list of (f0, f1, dur, wave, gain, start_sec); overlapped (summed), peak-normalized.
+    # Returns (samples, peak) where peak is the pre-normalization peak (use it to scale the sfx volume).
+    mixed = []
+    for f0, f1, dur, wave, gain, start in layers:
+        off = int(rate * start)
+        seg = synth_tone([(f0, f1, dur, wave, gain)], rate)
+        if len(mixed) < off + len(seg):
+            mixed.extend([0] * (off + len(seg) - len(mixed)))
+        for i, s in enumerate(seg):
+            mixed[off + i] += s
+    peak = max(1, max(abs(s) for s in mixed)) / 32767.0
+    if peak <= 1.0:
+        return mixed, 1.0
+    return [int(s / peak) for s in mixed], peak
+
 def ogg_to_pcm(path: Path, rate: int) -> list[int]:
     proc = subprocess.run(
         ["ffmpeg", "-v", "error", "-i", str(path), "-ac", "1", "-ar", str(rate), "-f", "s16le", "-"],
@@ -305,6 +329,22 @@ SYNTH_SFX = [
     ("sfx_tone_heal", [(440, 587, 0.10, "sine", 0.5), (587, 880, 0.18, "sine", 0.5)]),
 ]
 
+# Layered tones (playEnemySpawn): the shimmer starts 110 ms after the swell. Gains keep the
+# TS tone() ratios (0.09 : 0.035 : 0.035); audio.cpp's SfxId::EnemySpawn volume carries the loudness.
+MIX_SFX = [
+    ("sfx_tone_enemy_spawn", [
+        (80, 240, 0.36, "sine", 1.0, 0.0),
+        (160, 420, 0.30, "triangle", 0.39, 0.0),
+        (720, 190, 0.26, "triangle", 0.39, 0.11),
+    ]),
+    # playSqueak (Chicken Man hurt): two rising square chirps 70 ms apart. TS gains 0.05 / 0.045 scaled
+    # by the same ~6.5x as sfx_tone_player_hurt (TS 0.1 -> 0.65).
+    ("sfx_tone_squeak", [
+        (1250, 2300, 0.07, "square", 0.325, 0.0),
+        (1500, 2700, 0.09, "square", 0.2925, 0.07),
+    ]),
+]
+
 audio_entries = []
 audio_blob = bytearray()
 
@@ -323,6 +363,13 @@ for name, fname, rate in OGG_SFX:
 for name, segs in SYNTH_SFX:
     rate = 22050
     pcm = synth_tone(segs, rate)
+    adpcm = encode_ima_adpcm(pcm)
+    audio_entries.append((name, rate, len(pcm), len(audio_blob), len(adpcm)))
+    audio_blob.extend(adpcm)
+
+for name, layers in MIX_SFX:
+    rate = 22050
+    pcm, _peak = synth_mix(layers, rate)
     adpcm = encode_ima_adpcm(pcm)
     audio_entries.append((name, rate, len(pcm), len(audio_blob), len(adpcm)))
     audio_blob.extend(adpcm)

@@ -17,7 +17,9 @@ enum class RoomType : uint8_t {
     Event,
     Elite,
     Boss,
-    Secret
+    Secret,
+    Maze,
+    Anvil
 };
 
 enum class BiomeId : uint8_t {
@@ -290,6 +292,8 @@ struct RoomData {
     bool cleared = false;
     bool doorsLocked = false;
     bool secretRevealed = false;
+    bool anvilWall = false;
+    bool anvilUsed = false;
 
     std::vector<EnemySpawnState> enemies;
     std::vector<LootSpawnState> loot;

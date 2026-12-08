@@ -13,12 +13,13 @@ Port of [the original game built in Phaser](https://github.com/faqro/glimmerdeep
   - **GameCube Controller**: Twin-stick (`Control Stick` move, `C-Stick` aim, `A` attack, `B` interact, `Z` dodge, `X` drop, `Y` map, `L`/`R` scroll inventory, `Start` pause).
 - **Local Co-op (1-4 players)** with per-player skin & control scheme selection in the party menu.
 - **Online Co-op (Wiistero)** supporting Nostr and MQTT relays, cross-play with browser/3DS players.
-- **All 34 Skins & 24 Pets** unlocked and free to use.
+- **All 42 Skins & 29 Pets** unlocked and free to use.
 
 ## Building
 1. Generate assets (if regenerating `assets_gen/`):
    ```sh
    node tools/extract_phaser_assets.mjs
+   node tools/extract_custom_skins.mjs   # optional: re-renders the 8 newer skin sheets (no Electron) into the extracted sprites/manifest
    python tools/pack_wii_assets.py
    ```
 2. Configure and build with devkitPPC (devkitPro `wii-dev`, `DEVKITPRO` set, CMake 3.21+):

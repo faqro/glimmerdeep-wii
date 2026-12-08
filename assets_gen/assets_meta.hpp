@@ -5,8 +5,8 @@
 namespace Assets {
 
 inline constexpr int ATLAS_W = 512;
-inline constexpr int ATLAS_H = 512;
-inline constexpr int ATLAS_RAW_SIZE = 1048576;
+inline constexpr int ATLAS_H = 540;
+inline constexpr int ATLAS_RAW_SIZE = 1105920;
 inline constexpr int SPLASH_W = 480;
 inline constexpr int SPLASH_H = 272;
 inline constexpr int SPLASH_RAW_SIZE = 261120;
@@ -318,6 +318,19 @@ enum class TexId : uint16_t {
     proj_needle,
     particle_star,
     particle_spark,
+    player_raider,
+    player_nyarlathotep,
+    player_emperor,
+    player_chicken_man,
+    player_banana_man,
+    player_biohazard,
+    player_demoness,
+    player_flames,
+    pet_snow_bunny,
+    pet_cocoa_bunny,
+    pet_lop_bunny,
+    pet_sleepy_turtle,
+    pet_garden_snake,
     COUNT
 };
 
@@ -635,6 +648,19 @@ inline const SpriteMeta SPRITES[static_cast<int>(TexId::COUNT)] = {
     { "proj_needle", 112, 435, 10, 5, 1, 10, 5 },
     { "particle_star", 123, 435, 5, 5, 1, 5, 5 },
     { "particle_spark", 129, 435, 3, 3, 1, 3, 3 },
+    { "player_raider", 1, 445, 96, 24, 6, 16, 24 },
+    { "player_nyarlathotep", 195, 445, 96, 24, 6, 16, 24 },
+    { "player_emperor", 292, 445, 96, 24, 6, 16, 24 },
+    { "player_chicken_man", 389, 445, 96, 24, 6, 16, 24 },
+    { "player_banana_man", 1, 470, 96, 24, 6, 16, 24 },
+    { "player_biohazard", 98, 470, 96, 24, 6, 16, 24 },
+    { "player_demoness", 292, 470, 96, 24, 6, 16, 24 },
+    { "player_flames", 195, 470, 96, 24, 6, 16, 24 },
+    { "pet_snow_bunny", 1, 520, 48, 16, 3, 16, 16 },
+    { "pet_cocoa_bunny", 50, 520, 48, 16, 3, 16, 16 },
+    { "pet_lop_bunny", 99, 520, 48, 16, 3, 16, 16 },
+    { "pet_sleepy_turtle", 148, 520, 48, 16, 3, 16, 16 },
+    { "pet_garden_snake", 197, 520, 48, 16, 3, 16, 16 },
 };
 
 inline TexId findTexId(const char* key) {
@@ -692,6 +718,8 @@ enum class AudioId : uint16_t {
     sfx_tone_break,
     sfx_tone_unlock,
     sfx_tone_heal,
+    sfx_tone_enemy_spawn,
+    sfx_tone_squeak,
     COUNT
 };
 
@@ -750,6 +778,8 @@ inline const AudioClipMeta AUDIO_CLIPS[static_cast<int>(AudioId::COUNT)] = {
     { "sfx_tone_break", 22050u, 4851u, 6219228u, 2426u },
     { "sfx_tone_unlock", 22050u, 5512u, 6221654u, 2756u },
     { "sfx_tone_heal", 22050u, 6174u, 6224410u, 3087u },
+    { "sfx_tone_enemy_spawn", 22050u, 8158u, 6227497u, 4079u },
+    { "sfx_tone_squeak", 22050u, 3527u, 6231576u, 1764u },
 };
 
 } // namespace Assets

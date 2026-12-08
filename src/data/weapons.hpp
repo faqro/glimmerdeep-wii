@@ -5,7 +5,7 @@
 namespace Data {
 
 inline constexpr WeaponDef WEAPONS[] = {
-    { "moonblade",         "Moonblade",         ItemRarity::Common,    "Fast slash (2 dmg)",                                    WeaponStyle::MeleeArc,        2.0f,  12,  260, 34.0f,  0, 0.0f,   "item_moonblade",         0xf49ac1, 0,  false },
+    { "moonblade",         "Moonblade",         ItemRarity::Common,    "Fast slash (2 dmg)",                                    WeaponStyle::MeleeArc,        2.0f,  30,  260, 34.0f,  0, 0.0f,   "item_moonblade",         0xf49ac1, 0,  false },
     { "starstring_bow",    "Starstring Bow",    ItemRarity::Common,    "Star arrows (3 dmg)",                                   WeaponStyle::Bow,             3.0f,  8,   360, 280.0f, 0, 260.0f, "item_starstring_bow",    0xffe066, 0,  false },
     { "wisp_staff",        "Wisp Staff",        ItemRarity::Uncommon,  "Homing wisps (2 dmg)",                                  WeaponStyle::HomingStaff,     2.0f,  10,  420, 240.0f, 0, 145.0f, "item_wisp_staff",        0x80ffea, 0,  false },
     { "ember_staff",       "Ember Staff",       ItemRarity::Rare,      "Fireballs (2 dmg + burn)",                              WeaponStyle::Fireball,        2.0f,  32,  380, 240.0f, 0, 185.0f, "item_ember_staff",       0xff6b35, 0,  false },

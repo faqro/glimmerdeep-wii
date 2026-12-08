@@ -45,6 +45,8 @@ enum class SfxId : uint8_t {
     WindGust,
     BossAwaken,
     BossSpawn,
+    EnemySpawn,
+    Squeak,
     BossDead,
     BossLaugh,
     GrappleReel,

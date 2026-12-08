@@ -33,7 +33,7 @@ struct SelectableAvatar {
     bool isDlc;
 };
 
-// All 34 avatars are free and unlocked on Wii
+// All 42 avatars are free and unlocked on Wii
 inline constexpr SelectableAvatar ALL_AVATARS[] = {
     { "lavender",      "LAVENDER",   false },
     { "cyan",          "CYAN",       false },
@@ -69,8 +69,45 @@ inline constexpr SelectableAvatar ALL_AVATARS[] = {
     { "royal",         "MONARCH",    true },
     { "diver",         "DIVER",      true },
     { "frog",          "FROG",       true },
+    { "raider",        "RAIDER",     true },
+    { "nyarlathotep",  "NYARLATHOTEP", true },
+    { "emperor",       "EMPEROR",    true },
+    { "chicken_man",   "CHICKEN MAN", true },
+    { "banana_man",    "BANANA MAN", true },
+    { "biohazard",     "BIOHAZARD",  true },
+    { "demoness",      "DEMONESS",   true },
+    { "flames",        "FLAMES",     true },
 };
 inline constexpr int ALL_AVATAR_COUNT = sizeof(ALL_AVATARS) / sizeof(ALL_AVATARS[0]);
+
+inline constexpr int MAX_TRAIL_STRIPS = 6;
+inline constexpr int MAX_TRAILS = 2;
+
+// One reacting trail (cloth cape or hair): a chain of strips hung from a shoulder/head anchor. widths are the strip
+// widths in sprite px top-down, anchor is the y offset from the sprite centre where the chain hangs.
+struct CapeStyle {
+    uint32_t color, edge, trim, shade;
+    int strips;
+    float widths[MAX_TRAIL_STRIPS];
+    float anchor;
+};
+
+// Trails drawn in order (later over earlier, all behind the sprite)
+struct CapeSet {
+    int count;
+    CapeStyle trails[MAX_TRAILS];
+};
+
+// Skins with reacting trails (port of the browser CAPED_SKINS); nullptr for every other skin
+inline const CapeSet* capeStyleFor(const std::string& id) {
+    static constexpr CapeSet RAIDER   = { 1, { { 0xc2a173, 0x8f7048, 0x6b5233, 0xa8864f, 4, { 10, 11, 12, 13, 0 }, 3.0f } } };
+    static constexpr CapeSet EMPEROR  = { 1, { { 0xf8fafc, 0xcbd5e1, 0xfbbf24, 0xe2e8f0, 4, { 10, 11, 12, 13, 0 }, 3.0f } } };
+    static constexpr CapeSet DEMONESS = { 1, { { 0x34304a, 0x34304a, 0x262235, 0x2b2840, 5, { 10, 11, 11, 11, 11, 0 }, -4.0f } } };
+    if (id == "raider") return &RAIDER;
+    if (id == "emperor") return &EMPEROR;
+    if (id == "demoness") return &DEMONESS;
+    return nullptr;
+}
 
 inline int findAvatarIndex(const std::string& id) {
     for (int i = 0; i < ALL_AVATAR_COUNT; ++i) {

@@ -28,6 +28,11 @@
 
 namespace GameSceneMod {
 
+constexpr float ROOM_ENTRY_GRACE_MS = 500.0f;
+constexpr float ENEMY_SPAWN_IN_MS = 500.0f;
+// Floor 1-6 bosses each play their own, longer entrance (Nyarlathotep never spawns in).
+constexpr float BOSS_SPAWN_IN_MS = 1600.0f;
+
 struct ActiveEnemy {
     std::string uid;
     std::string defId;
@@ -42,6 +47,8 @@ struct ActiveEnemy {
     bool alive = true;
     bool flipX = false;
     bool immovable = false;
+    float spawnInMs = 0.0f; // > 0 while fading in: inert and untouchable
+    float spawnTotalMs = ENEMY_SPAWN_IN_MS; // full length of this enemy's spawn-in
 
     float aiTimerMs = 500.0f;
     float attackCooldownMs = 2000.0f;
@@ -192,10 +199,14 @@ struct ActivePet {
     float animTimerMs = 0.0f;
     float hopTimerMs = 0.0f;
     float hopCooldownMs = 0.0f;
+    float visualY = 0.0f;
     int frame = 0;
     bool isFlying = false;
     bool facingLeft = false;
     bool active = false;
+    // Remote owners only: whether the owner was in the room last frame and where, to spot entering or a respawn jump
+    bool ownerSeen = false;
+    float lastOwnerX = 0.0f, lastOwnerY = 0.0f;
 };
 
 struct DoorZone {
@@ -262,6 +273,14 @@ struct CometNode {
     std::set<std::string> hitUids;
 };
 
+// Hanging chains of cape/hair strips, one per trail of the skin (see updateCapes / drawPlayerCape); positions are the strips' top-centre points
+struct CapeRig {
+    static constexpr int STRIPS = Data::MAX_TRAIL_STRIPS;
+    static constexpr int TRAILS = Data::MAX_TRAILS;
+    float x[TRAILS][STRIPS] = {}, y[TRAILS][STRIPS] = {};
+    bool valid[TRAILS] = {};
+};
+
 struct RemotePlayerState {
     PlayerStateSnapshot snap;
     float displayX = 88.0f, displayY = 88.0f;
@@ -269,6 +288,7 @@ struct RemotePlayerState {
     float hitFlashMs = 0.0f;
     float reviveAnimMs = 0.0f;
     ActivePet pet;
+    CapeRig cape;
 };
 
 struct LocalPlayerActor {
@@ -276,6 +296,7 @@ struct LocalPlayerActor {
     WiiControlScheme scheme = WiiControlScheme::WiimoteNunchuk;
     int deviceChannel = 0;
     PlayerStateSnapshot state;
+    CapeRig cape;
     float attackCooldownMs = 0.0f;
     float invulnMs = 0.0f;
     float dodgeMs = 0.0f;
@@ -448,6 +469,7 @@ struct GameCtx {
 
     // Cooldowns & timers
     float doorCooldownMs = 0.0f;
+    float roomEntryGraceMs = 0.0f;
     float plateCooldownMs = 0.0f;
     float blockPushCooldownMs = 0.0f;
     float giantStompCooldownMs = 0.0f;
@@ -502,6 +524,7 @@ void spawnFireParticles(float x, float y, int count);
 void spawnRoomLoot(const std::string& uid, LootSpawnState::Kind kind, float x, float y,
                    const std::string& itemId = "", int amount = 1, int uses = 0, bool broadcast = true);
 void loadRoom(int gx, int gy, float spawnX, float spawnY, bool isSpectating = false);
+bool syncAnvilDoors();
 void smashCrate(ActiveCrate& c);
 void destroyCrateByKey(const std::string& key, bool particles);
 void updateMirrorBeam(bool checkSolve);
@@ -549,6 +572,9 @@ void spawnSlimeDropParticle(float x, float y);
 void fxRipOut(const std::string& paletteId, float ax, float ay, uint32_t accent, std::function<void()> onDone = nullptr);
 void playRipOutRemote(const std::string& peerId, uint32_t accent);
 void playRipOutSelf(LocalPlayerActor& a, uint32_t accent);
+void updateCapes(float dt);
+void drawPlayerCape(const CapeRig& rig, const PlayerStateSnapshot& ps);
+void drawPlayerFlames(const PlayerStateSnapshot& ps, float x, float y, bool front);
 void damagePlayer(LocalPlayerActor& actor, int rawDmg, bool fromBurn = false);
 void damageEnemy(ActiveEnemy& enemy, float dmg, bool hasKb = false, float kbAngle = 0.0f);
 void killEnemy(ActiveEnemy& enemy);
@@ -590,7 +616,7 @@ bool replayRemoteItemFx(const Net::Json& ev, const std::string& ownerId);
 // Enemies module
 int getCrystalShieldOrbs(const ActiveEnemy& e, float ox[3], float oy[3], float oa[3]);
 void spawnEnemyEntity(const std::string& uid, const std::string& defId, float x, float y,
-                      float hp, float maxHp, bool isElite, bool isBoss);
+                      float hp, float maxHp, bool isElite, bool isBoss, bool spawnIn = false);
 void updateEnemies(float dt);
 void renderEnemiesAndBossFx(const std::function<void(float, std::function<void()>)>& queueDraw);
 bool hitNyarlathotepArm(float x, float y, float radius, float dmg);

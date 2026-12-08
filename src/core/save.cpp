@@ -75,7 +75,7 @@ void SaveManager::init() {
         std::string k = line.substr(0, eq);
         std::string v = line.substr(eq + 1);
 
-        if (k == "name" && !v.empty()) playerName = v.substr(0, 12);
+        if (k == "name" && !v.empty()) playerName = sanitizeUsername(v.substr(0, 12));
         else if (k == "avatar" && !v.empty()) selectedAvatar = Data::ALL_AVATARS[Data::findAvatarIndex(v)].id;
         else if (k == "pet") selectedPet = (Data::findPet(v) != nullptr) ? v : "none";
         else if (k == "muted") settings_.muted = (v == "1");
@@ -160,6 +160,21 @@ void SaveManager::unlockAllJournal() {
 bool SaveManager::isEnemyDiscovered(const std::string& id) const { return containsStr(enemies_, id); }
 bool SaveManager::isBossDiscovered(const std::string& id) const { return containsStr(bosses_, id); }
 bool SaveManager::isItemDiscovered(const std::string& id) const { return containsStr(items_, id); }
+
+std::string sanitizeUsername(const std::string& raw, const std::string& fallback) {
+    std::string cleaned;
+    bool hasAlnum = false;
+    for (char c : raw) {
+        unsigned char u = static_cast<unsigned char>(c);
+        bool alnum = (u >= 'a' && u <= 'z') || (u >= 'A' && u <= 'Z') || (u >= '0' && u <= '9');
+        if (alnum) hasAlnum = true;
+        if (alnum || u == ' ' || u == '_' || u == '-') cleaned += c;
+    }
+    size_t first = cleaned.find_first_not_of(' ');
+    size_t last = cleaned.find_last_not_of(' ');
+    if (!hasAlnum || first == std::string::npos) return fallback;
+    return cleaned.substr(first, last - first + 1);
+}
 
 std::string filterProfanity(const std::string& text) {
     static const char* const words[] = {

@@ -58,7 +58,7 @@ VirtualKeyboard s_menuVkb;
 
 void startSoloRun() {
     g_audio.playSfx(SfxId::Pickup);
-    std::string name = g_save.playerName.empty() ? "Wanderer" : g_save.playerName;
+    std::string name = sanitizeUsername(g_save.playerName);
     std::string avatar = g_save.selectedAvatar;
     std::string pet = (g_save.selectedPet == "none") ? "" : g_save.selectedPet;
     g_localCoopActive = false;
@@ -84,7 +84,7 @@ void submitJoinCode() {
         return;
     }
     g_audio.playSfx(SfxId::Pickup);
-    std::string name = g_save.playerName.empty() ? "Guest" : g_save.playerName;
+    std::string name = sanitizeUsername(g_save.playerName, "Guest");
     std::string pet = (g_save.selectedPet == "none") ? "" : g_save.selectedPet;
     g_net.joinGame(s_joinCode, name, g_save.selectedAvatar, pet);
     s_joinModalOpen = false;
@@ -103,10 +103,7 @@ void openNameKeyboard() {
         g_save.playerName = val;
     };
     opts.onEnter = [](const std::string& val) {
-        std::string trimmed = val;
-        while (!trimmed.empty() && trimmed.back() == ' ') trimmed.pop_back();
-        while (!trimmed.empty() && trimmed.front() == ' ') trimmed.erase(trimmed.begin());
-        g_save.playerName = trimmed.empty() ? "Wanderer" : trimmed;
+        g_save.playerName = sanitizeUsername(val);
         g_save.save();
     };
     s_menuVkb.open(opts);
@@ -136,7 +133,7 @@ void activateMenuButton(int idx) {
         startSoloRun();
     } else if (idx == 1) {
         g_audio.playSfx(SfxId::Pickup);
-        std::string name = g_save.playerName.empty() ? "Host" : g_save.playerName;
+        std::string name = sanitizeUsername(g_save.playerName, "Host");
         std::string pet = (g_save.selectedPet == "none") ? "" : g_save.selectedPet;
         g_net.hostGame(name, g_save.selectedAvatar, pet);
         g_scenes.goOnlineLobby();
@@ -361,7 +358,7 @@ void renderMenu() {
         g_gfx.drawText(ox + 180.0f, 246.0f, "Pointer / Stick / D-Pad: Navigate | A: Select | B: Back",
                        8.0f, 0x7e71b8, 0.5f, 0.5f, 336.0f);
     }
-    g_gfx.drawText(g_gfx.isWidescreen() ? (vw - 6.0f) : 354.0f, 265.0f, "v1.8.8", 8.0f, 0x6c5bb3, 1.0f, 1.0f);
+    g_gfx.drawText(g_gfx.isWidescreen() ? (vw - 6.0f) : 354.0f, 265.0f, "v1.9.0", 8.0f, 0x6c5bb3, 1.0f, 1.0f);
 
     if (s_joinModalOpen) {
         g_gfx.fillRect(0.0f, 0.0f, vw, 270.0f, 0x0b0917, 0.78f);
@@ -1021,7 +1018,7 @@ std::vector<SRow> getSettingsRows() {
             { "REPLAY TUTORIAL", []() -> std::string { return "START >"; },
               [](int) {
                 g_audio.playSfx(SfxId::Pickup);
-                std::string name = g_save.playerName.empty() ? "Wanderer" : g_save.playerName;
+                std::string name = sanitizeUsername(g_save.playerName);
                 std::string pet = (g_save.selectedPet == "none") ? "" : g_save.selectedPet;
                 g_localCoopActive = false;
                 g_localCoopPlayers.clear();

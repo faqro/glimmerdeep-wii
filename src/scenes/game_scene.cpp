@@ -167,13 +167,14 @@ void updatePetSingle(ActivePet& pet, float ox, float oy, bool ownerFlipX, float 
     float tx = ox + behindX;
     float ty = oy + 5.0f;
     float d = dist2(pet.x, pet.y, tx, ty);
-    if (d > 140.0f) {
-        pet.x = tx; pet.y = ty; pet.z = 0.0f;
-    }
+    // Pets never teleport to a distant owner; they are only placed beside the owner on room entry or respawn.
 
     bool moving = false;
     float spd = def->speed;
-    float stopDist = (def->moveStyle == Data::PetMoveStyle::Dog) ? 10.0f : 7.0f;
+    float stopDist = (def->moveStyle == Data::PetMoveStyle::Dog || def->moveStyle == Data::PetMoveStyle::Crawl ||
+                      def->moveStyle == Data::PetMoveStyle::Slither) ? 10.0f : 7.0f;
+    if (def->moveStyle == Data::PetMoveStyle::Slither) spd = std::min(spd, 32.0f + d * 1.6f);
+    pet.visualY = 0.0f;
     if (d > stopDist) {
         float a = std::atan2(ty - pet.y, tx - pet.x);
         float step = std::min(d - stopDist * 0.5f, spd * (dt / 1000.0f));
@@ -214,6 +215,17 @@ void updatePetSingle(ActivePet& pet, float ox, float oy, bool ownerFlipX, float 
             pet.z = 0.0f;
             pet.frame = 0;
         }
+    } else if (def->moveStyle == Data::PetMoveStyle::Crawl) {
+        pet.z = 0.0f;
+        pet.frame = moving ? ((static_cast<int>(pet.animTimerMs / 700.0f) % 2) + 1) : 0;
+    } else if (def->moveStyle == Data::PetMoveStyle::Slither) {
+        pet.z = 0.0f;
+        if (moving) {
+            pet.frame = static_cast<int>(pet.animTimerMs / 170.0f) % 3;
+            pet.visualY = std::sin(g_game.elapsedMs * 0.014f) * 1.2f;
+        } else {
+            pet.frame = 0;
+        }
     } else {
         pet.z = 0.0f;
         pet.frame = moving ? ((static_cast<int>(pet.animTimerMs / 140.0f) % 2) + 1) : 0;
@@ -234,7 +246,18 @@ void updatePets(float dt) {
     for (auto& kv : g_game.remotePlayers) {
         auto& rp = kv.second;
         if (rp.snap.gx == g_game.currentRoom->gx && rp.snap.gy == g_game.currentRoom->gy && rp.pet.active) {
+            // Entering the room or jumping in one update (a respawn) brings the pet along; otherwise it follows normally
+            if (!rp.pet.ownerSeen || dist2(rp.pet.lastOwnerX, rp.pet.lastOwnerY, rp.displayX, rp.displayY) > 64.0f) {
+                rp.pet.x = rp.displayX - 10.0f;
+                rp.pet.y = rp.displayY + 4.0f;
+                rp.pet.z = 0.0f;
+            }
+            rp.pet.ownerSeen = true;
+            rp.pet.lastOwnerX = rp.displayX;
+            rp.pet.lastOwnerY = rp.displayY;
             updatePetSingle(rp.pet, rp.displayX, rp.displayY, rp.snap.flipX, dt);
+        } else {
+            rp.pet.ownerSeen = false;
         }
     }
 }
@@ -250,8 +273,50 @@ void spawnOrResetPlayerPet(float x, float y) {
     g_game.playerPet.active = true;
 }
 
+// Procedural obj_anvil (16x20 sprite from the Phaser PixelArtGenerator; not packed into the Wii atlas)
+void drawAnvilSprite(float cx, float cy, float alpha) {
+    static const char* const rows[16] = {
+        "................",
+        "................",
+        "................",
+        "................",
+        ".ooooooooooooooo",
+        "oLLLLLLLLLLLLLLo",
+        "oMMMMMMMMMMMMMMo",
+        ".ooMMMMMMMMMMoo.",
+        "...oDDMMMMDDo...",
+        "....oDDMMDDo....",
+        "....oDDMMDDo....",
+        "....oDDMMDDo....",
+        "...oDDDMMDDDo...",
+        "..oBBBBBBBBBBo..",
+        ".oBBBBBBBBBBBBo.",
+        "oooooooooooooooo",
+    };
+    float x0 = std::round(cx - 8.0f), y0 = std::round(cy - 10.0f);
+    for (int ry = 0; ry < 16; ++ry) {
+        int rx = 0;
+        while (rx < 16) {
+            char ch = rows[ry][rx];
+            int end = rx + 1;
+            while (end < 16 && rows[ry][end] == ch) ++end;
+            uint32_t col = 0;
+            switch (ch) {
+                case 'o': col = 0x100d24; break;
+                case 'L': col = 0xe2e8f0; break;
+                case 'M': col = 0x94a3b8; break;
+                case 'D': col = 0x64748b; break;
+                case 'B': col = 0x475569; break;
+                default: break;
+            }
+            if (col) g_gfx.fillRect(x0 + static_cast<float>(rx), y0 + static_cast<float>(ry), static_cast<float>(end - rx), 1.0f, col, alpha);
+            rx = end;
+        }
+    }
+}
+
 bool isNearClosedSecretWall(float x, float y) {
-    if (!g_game.currentRoom || g_game.currentRoom->secretRevealed) return false;
+    if (!g_game.currentRoom || g_game.currentRoom->secretRevealed || g_game.currentRoom->anvilWall) return false;
     const auto& c = g_game.currentRoom->connections;
     return (c.secretNorth && y < 44.0f) || (c.secretSouth && y > 132.0f) ||
            (c.secretWest && x < 44.0f) || (c.secretEast && x > 132.0f);
@@ -494,6 +559,35 @@ void handleInteract(LocalPlayerActor& actor) {
         return;
     }
 
+    // 4b. Anvil (one use for the whole party)
+    if (r.type == RoomType::Anvil && dist2(px, py, 88.0f, 84.0f) < 32.0f) {
+        if (r.anvilUsed) {
+            showToast("The anvil has already been used", 0x9ca3af);
+            return;
+        }
+        InventoryItem& held = actor.state.inventory[actor.state.activeSlot];
+        if (!held.valid) {
+            showToast("Hold an item to repair it", 0xffe066);
+            return;
+        }
+        if (held.uses >= held.maxUses) {
+            showToast(held.name + " is already in perfect shape", 0xffe066);
+            return;
+        }
+        held.uses = held.maxUses;
+        r.anvilUsed = true;
+        if (g_net.mode != Net::Mode::Solo) {
+            Net::Json ev = Net::Json::object();
+            ev.set("peerId", actor.state.id); ev.set("gx", r.gx); ev.set("gy", r.gy);
+            ev.set("kind", "anvil_use");
+            g_net.broadcastInteract(ev);
+        }
+        g_audio.playSfx(SfxId::Unlock);
+        spawnParticles(88.0f, 84.0f, 0xffd275, 14);
+        showToast(held.name + " fully repaired!", 0x66ffd9);
+        return;
+    }
+
     // 5. Exit Portal
     if (r.type == RoomType::Boss && r.bossDefeated &&
         dist2(px, py, g_game.roomWidthPx * 0.5f, g_game.roomHeightPx * 0.5f) < 32.0f) {
@@ -657,6 +751,16 @@ void handleInteract(LocalPlayerActor& actor) {
     if (actor.state.inventory[actor.state.activeSlot].valid &&
         actor.state.inventory[actor.state.activeSlot].category == ItemCategory::Consumable) {
         useConsumable(actor, actor.state.activeSlot);
+    }
+}
+
+// Opens the anvil door after a synced boss defeat; a reload is needed only when we stand in the room with that door
+void applyAnvilDoorSync() {
+    if (!syncAnvilDoors()) return;
+    RoomData* cr = g_game.currentRoom;
+    if (cr && cr->anvilWall && cr->cleared && !cr->doorsLocked && !g_game.transitioningLevel) {
+        auto& ps = g_game.curPlayer();
+        loadRoom(cr->gx, cr->gy, ps.x, ps.y);
     }
 }
 
@@ -924,6 +1028,8 @@ void setupNetworkingCallbacks() {
             int idx = static_cast<int>(ev.get("uses").asInt(-1));
             RoomData& tr = g_game.floor.rooms[gy][gx];
             if (idx >= 0 && idx < static_cast<int>(tr.pillars.size())) tr.pillars[idx].used = true;
+        } else if (kind == "anvil_use" && gx >= 0 && gx < 6 && gy >= 0 && gy < 6) {
+            g_game.floor.rooms[gy][gx].anvilUsed = true;
         } else if (kind == "enemy_hit" && gx >= 0 && gx < 6 && gy >= 0 && gy < 6) {
             float dmg = static_cast<float>(ev.get("uses").asNumber(1.0));
             if (g_game.currentRoom && gx == g_game.currentRoom->gx && gy == g_game.currentRoom->gy && isRoomAuthority()) {
@@ -1010,6 +1116,7 @@ void setupNetworkingCallbacks() {
             bool prevLocked = r.doorsLocked;
             r.visited = r.visited || rs.get("visited").asBool(false);
             r.secretRevealed = rs.get("secretRevealed").asBool(r.secretRevealed);
+            r.anvilUsed = r.anvilUsed || rs.get("anvilUsed").asBool(false);
             r.puzzleSolved = rs.get("puzzleSolved").asBool(r.puzzleSolved);
             if (!selfAuth) {
                 r.cleared = rs.get("cleared").asBool(r.cleared);
@@ -1094,6 +1201,7 @@ void setupNetworkingCallbacks() {
             }
             (void)hostGx; (void)hostGy;
         }
+        applyAnvilDoorSync();
     };
 
     g_net.onRoomSync = [](const Net::Json& sync, const std::string&) {
@@ -1109,6 +1217,7 @@ void setupNetworkingCallbacks() {
         r.cleared = sync.get("cleared").asBool(r.cleared);
         r.doorsLocked = sync.get("doorsLocked").asBool(r.doorsLocked);
         if (sync.has("bossDefeated")) r.bossDefeated = sync.get("bossDefeated").asBool(r.bossDefeated);
+        applyAnvilDoorSync();
 
         if (inRoom) {
             std::set<std::string> aliveIds;
@@ -1209,6 +1318,21 @@ void setupNetworkingCallbacks() {
 }
 
 } // namespace
+
+// The reinforced door of the floor's anvil room opens for good once the floor boss is defeated.
+// Returns true if a door was opened by this call.
+bool syncAnvilDoors() {
+    if (g_game.levelIndex == 6 || !g_game.floor.rooms[2][5].exists || !g_game.floor.rooms[2][5].bossDefeated) return false;
+    bool opened = false;
+    for (auto& row : g_game.floor.rooms) {
+        for (auto& r : row) {
+            if (!r.exists || !(r.anvilWall || r.type == RoomType::Anvil) || r.secretRevealed) continue;
+            r.secretRevealed = true;
+            opened = true;
+        }
+    }
+    return opened;
+}
 
 bool isRoomAuthority() {
     if (g_net.mode == Net::Mode::Solo) return true;
@@ -1652,7 +1776,11 @@ void loadRoom(int gx, int gy, float spawnX, float spawnY, bool isSpectating) {
 
     RoomData& room = g_game.floor.rooms[gy][gx];
     g_game.currentRoom = &room;
+    const bool firstVisit = !room.visited;
     room.visited = true;
+
+    g_game.roomEntryGraceMs = ROOM_ENTRY_GRACE_MS;
+    for (auto& lp : g_game.localPlayers) lp.invulnMs = std::max(lp.invulnMs, ROOM_ENTRY_GRACE_MS);
 
     int wTiles = room.widthTiles;
     int hTiles = room.heightTiles;
@@ -1671,6 +1799,8 @@ void loadRoom(int gx, int gy, float spawnX, float spawnY, bool isSpectating) {
             }
         }
     }
+
+    syncAnvilDoors();
 
     // Position players
     if (g_localCoopActive) {
@@ -1790,7 +1920,8 @@ void loadRoom(int gx, int gy, float spawnX, float spawnY, bool isSpectating) {
 
     // Room obstacles / crates / hazards / spikes
     if (!room.isTestRoom && !room.isTutorialRoom && room.type != RoomType::Start && room.type != RoomType::Boss &&
-        (room.type != RoomType::Merchant || !room.enemies.empty()) && room.type != RoomType::Healing && room.type != RoomType::Puzzle) {
+        (room.type != RoomType::Merchant || !room.enemies.empty()) && room.type != RoomType::Healing && room.type != RoomType::Puzzle &&
+        room.type != RoomType::Maze && room.type != RoomType::Anvil) {
         for (const auto& p : tpl.pillars) {
             float px = p.tx * 16.0f + 8.0f, py = p.ty * 16.0f + 8.0f;
             if (room.type == RoomType::Merchant && std::fabs(px - 88.0f) < 18.0f && std::fabs(py - 76.0f) < 18.0f) continue;
@@ -1805,7 +1936,7 @@ void loadRoom(int gx, int gy, float spawnX, float spawnY, bool isSpectating) {
         }
     }
 
-    if ((room.type == RoomType::Puzzle || room.type == RoomType::Secret)) {
+    if ((room.type == RoomType::Puzzle || room.type == RoomType::Secret || room.type == RoomType::Maze)) {
         for (const auto& o : room.puzzleObstacles) g_game.solidWallTiles.push_back(o);
         if (room.hasBeam) updateMirrorBeam(false);
     }
@@ -1888,7 +2019,7 @@ void loadRoom(int gx, int gy, float spawnX, float spawnY, bool isSpectating) {
         for (const auto& es : room.enemies) {
             if (!es.alive) continue;
             aliveCount++;
-            spawnEnemyEntity(es.uid, es.defId, es.x, es.y, es.hp, es.maxHp, es.isElite, false);
+            spawnEnemyEntity(es.uid, es.defId, es.x, es.y, es.hp, es.maxHp, es.isElite, false, firstVisit);
         }
         if (aliveCount > 0) room.doorsLocked = true;
         else { room.cleared = true; room.doorsLocked = false; }
@@ -1909,7 +2040,7 @@ void loadRoom(int gx, int gy, float spawnX, float spawnY, bool isSpectating) {
                 if (bd) {
                     int pCount = (g_net.mode == Net::Mode::Solo) ? 1 : static_cast<int>(g_net.players.size());
                     float bhp = static_cast<float>(bd->hp) * (1.0f + std::max(0, pCount - 1) * 0.45f);
-                    spawnEnemyEntity("boss", bd->id, 128.0f, 88.0f, bhp, bhp, false, true);
+                    spawnEnemyEntity("boss", bd->id, 128.0f, 88.0f, bhp, bhp, false, true, firstVisit);
                     showToast(std::string(bd->name) + ": " + bd->subtitle, 0xff75c3);
                 }
                 g_audio.setMusicTrack(MusicTrack::Boss);
@@ -1921,6 +2052,13 @@ void loadRoom(int gx, int gy, float spawnX, float spawnY, bool isSpectating) {
     } else {
         g_audio.stopBossLaughLoop();
         g_audio.setMusicTrack(normalMusicTrack());
+    }
+
+    // One swell per first-visit entry, only if something is actually spawning in (not tutorial dummies/Nyarlathotep)
+    if (firstVisit) {
+        for (const auto& e : g_game.enemies) {
+            if (e.spawnInMs > 0.0f) { g_audio.playSfx(SfxId::EnemySpawn); break; }
+        }
     }
 
     // Populate loot objects
@@ -1944,7 +2082,7 @@ void enterGame(const GameStartParams& params) {
     g_game.healedAtAll = params.healedAtAll;
     g_game.skippedARoom = params.skippedARoom;
 
-    std::string pName = g_save.playerName.empty() ? "Wanderer" : g_save.playerName;
+    std::string pName =     sanitizeUsername(g_save.playerName);
     if (pName == "ADMIN") g_save.unlockAllJournal();
     g_game.isTestRoom = (pName == "TESTER") && params.resetRun && !params.exitedTestRoom;
     g_game.usedCheatsInRun = (!params.resetRun && params.carryUsedCheats) || (pName == "ADMIN" || pName == "TESTER") || g_game.isTestRoom;
@@ -2068,6 +2206,7 @@ void updateGame(float dt) {
 
     g_game.elapsedMs += dt;
     g_game.doorCooldownMs = std::max(0.0f, g_game.doorCooldownMs - dt);
+    g_game.roomEntryGraceMs = std::max(0.0f, g_game.roomEntryGraceMs - dt);
     g_game.plateCooldownMs = std::max(0.0f, g_game.plateCooldownMs - dt);
     g_game.blockPushCooldownMs = std::max(0.0f, g_game.blockPushCooldownMs - dt);
     g_game.giantStompCooldownMs = std::max(0.0f, g_game.giantStompCooldownMs - dt);
@@ -2367,6 +2506,11 @@ void updateGame(float dt) {
         if (actor.promptText.empty() && g_game.currentRoom->type == RoomType::Event && !hasActorUsedEvent(*g_game.currentRoom, actor.state.id)) {
             if (dist2(actor.state.x, actor.state.y, 88.0f, 84.0f) < 32.0f) actor.promptText = "INTERACT";
         }
+        if (actor.promptText.empty() && g_game.currentRoom->type == RoomType::Anvil) {
+            if (dist2(actor.state.x, actor.state.y, 88.0f, 84.0f) < 32.0f) {
+                actor.promptText = g_game.currentRoom->anvilUsed ? "ANVIL USED" : "REPAIR ITEM";
+            }
+        }
         if (actor.promptText.empty() && g_game.currentRoom->type == RoomType::Boss && g_game.currentRoom->bossDefeated) {
             if (dist2(actor.state.x, actor.state.y, g_game.roomWidthPx * 0.5f, g_game.roomHeightPx * 0.5f) < 32.0f) {
                 actor.promptText = "NEXT FLOOR";
@@ -2412,7 +2556,9 @@ void updateGame(float dt) {
     }
 
     // Hazards, Spikes & Loot pickup
+    const bool gracePassed = g_game.roomEntryGraceMs <= 0.0f;
     for (const auto& h : g_game.hazards) {
+        if (!gracePassed) break;
         for (auto& lp : g_game.localPlayers) {
             if (!lp.state.downed && lp.dodgeMs <= 0.0f && dist2(lp.state.x, lp.state.y, h.x, h.y) < 10.0f) {
                 damagePlayer(lp, 1);
@@ -2422,7 +2568,7 @@ void updateGame(float dt) {
     for (auto& s : g_game.spikes) {
         bool onGrate = false;
         for (const auto& lp : g_game.localPlayers) {
-            if (!lp.state.downed && lp.dodgeMs <= 0.0f && std::fabs(lp.state.x - s.x) < 8.0f && std::fabs(lp.state.y - s.y) < 8.0f) onGrate = true;
+            if (gracePassed && !lp.state.downed && lp.dodgeMs <= 0.0f && std::fabs(lp.state.x - s.x) < 8.0f && std::fabs(lp.state.y - s.y) < 8.0f) onGrate = true;
         }
         if (s.state == 0) {
             if (onGrate) {
@@ -2447,7 +2593,7 @@ void updateGame(float dt) {
                 s.hitThisCycle = true;
                 for (auto& lp : g_game.localPlayers) {
                     if (!lp.state.downed && lp.dodgeMs <= 0.0f && std::fabs(lp.state.x - s.x) < 8.0f && std::fabs(lp.state.y - s.y) < 8.0f) {
-                        lp.spikePinnedMs = s.timerMs;
+                        lp.spikePinnedMs = std::min(s.timerMs, 250.0f); // brief hold; spikes stay out longer
                         damagePlayer(lp, 1);
                     }
                 }
@@ -2672,6 +2818,7 @@ void updateGame(float dt) {
     updateFxList(dt);
     updateScriptFx(dt);
     updateFloorWeather(dt);
+    updateCapes(dt);
 
     for (auto& f : g_game.fireflies) {
         float sec = dt / 1000.0f;
@@ -2825,6 +2972,7 @@ void updateGame(float dt) {
                         rj.set("visited", r.visited); rj.set("cleared", r.cleared);
                         rj.set("doorsLocked", r.doorsLocked); rj.set("secretRevealed", r.secretRevealed);
                         rj.set("bossDefeated", r.bossDefeated); rj.set("puzzleSolved", r.puzzleSolved);
+                        if (r.anvilUsed) rj.set("anvilUsed", true);
                         Net::Json bc = Net::Json::array();
                         for (const auto& ck : r.brokenCrates) bc.push(Net::Json(ck));
                         rj.set("brokenCrates", bc);
@@ -3110,7 +3258,7 @@ void renderGame() {
         bool divider = room.isTestRoom && t.first == 20;
         float inset = (borderTile || divider) ? 1.0f : 2.0f;
         bool accent = false;
-        if (room.type == RoomType::Puzzle || room.type == RoomType::Secret) {
+        if (room.type == RoomType::Puzzle || room.type == RoomType::Secret || room.type == RoomType::Maze) {
             for (const auto& o : room.puzzleObstacles) if (o == t) { accent = true; break; }
         }
         g_gfx.fillRect(x0, y0, 16.0f, 16.0f, biome.wallDark);
@@ -3129,7 +3277,18 @@ void renderGame() {
                              (t.second == hTiles - 1 && t.first == 5 && c.secretSouth && !room.secretRevealed) ||
                              (t.first == 0 && t.second == 5 && c.secretWest && !room.secretRevealed) ||
                              (t.first == wTiles - 1 && t.second == 5 && c.secretEast && !room.secretRevealed));
-            if (isSecret) {
+            if (isSecret && room.anvilWall) {
+                g_gfx.fillRect(x0, y0, 16.0f, 16.0f, 0x1f2937);
+                g_gfx.fillRect(x0 + 1.0f, y0 + 1.0f, 14.0f, 14.0f, 0x6b7280);
+                g_gfx.fillRect(x0 + 1.0f, y0 + 1.0f, 14.0f, 1.0f, 0x9ca3af);
+                g_gfx.fillRect(x0 + 1.0f, y0 + 1.0f, 1.0f, 14.0f, 0x9ca3af);
+                g_gfx.fillRect(x0 + 7.0f, y0 + 1.0f, 2.0f, 14.0f, 0x374151);
+                g_gfx.fillRect(x0 + 1.0f, y0 + 7.0f, 14.0f, 2.0f, 0x374151);
+                g_gfx.fillRect(x0 + 3.0f, y0 + 3.0f, 2.0f, 2.0f, 0xd1d5db);
+                g_gfx.fillRect(x0 + 11.0f, y0 + 3.0f, 2.0f, 2.0f, 0xd1d5db);
+                g_gfx.fillRect(x0 + 3.0f, y0 + 11.0f, 2.0f, 2.0f, 0xd1d5db);
+                g_gfx.fillRect(x0 + 11.0f, y0 + 11.0f, 2.0f, 2.0f, 0xd1d5db);
+            } else if (isSecret) {
                 g_gfx.fillRect(x0 + 6.0f, y0 + 4.0f, 2.0f, 8.0f, biome.accent, 0.7f);
                 g_gfx.fillRect(x0 + 8.0f, y0 + 6.0f, 3.0f, 2.0f, biome.accent, 0.7f);
             }
@@ -3218,6 +3377,9 @@ void renderGame() {
                              hasActorUsedEvent(room, g_game.curPlayer().id) ? 0.45f : 1.0f);
         });
     }
+    if (room.type == RoomType::Anvil) {
+        queueDraw(0.0f, [&]() { drawAnvilSprite(88.0f, 84.0f, room.anvilUsed ? 0.45f : 1.0f); });
+    }
     if (room.type == RoomType::Boss && room.bossDefeated) {
         float cx = std::round(g_game.roomWidthPx * 0.5f), cy = std::round(g_game.roomHeightPx * 0.5f);
         queueDraw(-2000.0f, [cx, cy]() {
@@ -3281,7 +3443,7 @@ void renderGame() {
         });
         queueDraw(pet.z > 3.0f ? 5000.0f : pet.y + 4.0f, [&pet]() {
             std::string ptex = std::string("pet_") + pet.def->id;
-            g_gfx.drawSpriteKey(ptex.c_str(), pet.x, pet.y - pet.z, pet.frame, pet.def->scale, pet.def->scale,
+            g_gfx.drawSpriteKey(ptex.c_str(), pet.x, pet.y - pet.z + pet.visualY, pet.frame, pet.def->scale, pet.def->scale,
                                 0.0f, 0xffffff, 1.0f, pet.facingLeft);
         });
     }
@@ -3293,11 +3455,16 @@ void renderGame() {
         if (rp.pet.active && rp.pet.def) {
             queueDraw(rp.pet.z > 3.0f ? 5000.0f : rp.pet.y + 4.0f, [&rp]() {
                 std::string pt = std::string("pet_") + rp.pet.def->id;
-                g_gfx.drawSpriteKey(pt.c_str(), rp.pet.x, rp.pet.y - rp.pet.z, rp.pet.frame,
+                g_gfx.drawSpriteKey(pt.c_str(), rp.pet.x, rp.pet.y - rp.pet.z + rp.pet.visualY, rp.pet.frame,
                                     rp.pet.def->scale, rp.pet.def->scale, 0.0f, 0xffffff, 1.0f, rp.pet.facingLeft);
             });
         }
         if (rp.reviveAnimMs > 0.0f) continue;
+        queueDraw(rp.displayY + 6.0f - 0.001f, [&rp]() { drawPlayerCape(rp.cape, rp.snap); });
+        if (!rp.snap.downed && rp.snap.paletteId == "flames") {
+            queueDraw(rp.displayY + 6.0f - 0.0004f, [&rp]() { drawPlayerFlames(rp.snap, rp.displayX, rp.displayY, false); });
+            queueDraw(rp.displayY + 6.0f + 0.0004f, [&rp]() { drawPlayerFlames(rp.snap, rp.displayX, rp.displayY, true); });
+        }
         queueDraw(rp.snap.downed ? -3000.0f : rp.displayY + 6.0f, [&rp]() {
         int frame = rp.snap.downed ? 5 : (rp.snap.dodging ? 4 : (rp.snap.animState == "walk"
                     ? ((static_cast<int>(g_game.elapsedMs / 160.0f) % 2) + 2)
@@ -3307,6 +3474,7 @@ void renderGame() {
         TintMode tm = TintMode::Multiply;
         if (rp.hitFlashMs > 0.0f) { tint = 0xffffff; tm = TintMode::Fill; }
         else if (!rp.snap.downed && StatusEffects::has(rp.snap.statusEffects, StatusEffectId::Sluggish)) tint = 0x55ff88;
+        else if (!rp.snap.downed && StatusEffects::has(rp.snap.statusEffects, StatusEffectId::Burning)) tint = 0xffbe85;
         std::string ptex = "player_" + rp.snap.paletteId;
         g_gfx.drawSpriteKey(ptex.c_str(), rp.displayX, rp.displayY, frame, sc, sc, 0.0f, tint, 1.0f, rp.snap.flipX, 0.5f, 0.5f, BlendMode::Alpha, tm);
         if (!g_save.settings().hideUsernames) {
@@ -3324,6 +3492,11 @@ void renderGame() {
             if (ps.gx != room.gx || ps.gy != room.gy) continue;
         }
         if (lp.respawnAnimMs > 0.0f) continue;
+        queueDraw(ps.y + 6.0f - 0.001f, [&lp]() { drawPlayerCape(lp.cape, lp.state); });
+        if (!ps.downed && ps.paletteId == "flames") {
+            queueDraw(ps.y + 6.0f - 0.0004f, [&lp]() { drawPlayerFlames(lp.state, lp.state.x, lp.state.y, false); });
+            queueDraw(ps.y + 6.0f + 0.0004f, [&lp]() { drawPlayerFlames(lp.state, lp.state.x, lp.state.y, true); });
+        }
         queueDraw(ps.downed ? -3000.0f : ps.y + 6.0f, [&lp]() {
         const auto& ps = lp.state;
         int frame = ps.downed ? 5 : (ps.dodging ? 4 : (ps.animState == "walk"
@@ -3333,6 +3506,7 @@ void renderGame() {
         uint32_t tint = 0xffffff;
         TintMode tm = TintMode::Multiply;
         if (lp.hitFlashMs > 0.0f) { tint = 0xffffff; tm = TintMode::Fill; }
+        else if (!ps.downed && StatusEffects::has(ps.statusEffects, StatusEffectId::Burning)) tint = 0xffbe85;
         else if (lp.windSlowMs > 0.0f) tint = 0x7dd3fc;
         else if (!ps.downed && StatusEffects::has(ps.statusEffects, StatusEffectId::Sluggish)) tint = 0x55ff88;
 

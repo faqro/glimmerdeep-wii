@@ -61,4 +61,8 @@ private:
 
 std::string filterProfanity(const std::string& text);
 
+// Player-typed usernames only: keeps ASCII letters, digits, spaces, underscores and dashes, clips leading/trailing
+// spaces, and falls back when no letter or digit remains.
+std::string sanitizeUsername(const std::string& raw, const std::string& fallback = "Wanderer");
+
 extern SaveManager g_save;

@@ -515,4 +515,151 @@ void playRipOutSelf(LocalPlayerActor& a, uint32_t accent) {
     });
 }
 
+namespace {
+
+// Each strip chases the one above it, so the chain streams out behind a moving player and settles when they stop
+void stepCape(CapeRig& rig, const Data::CapeSet& set, float px, float py, float scale, float dt) {
+    const float s = std::max(0.5f, scale);
+    const float k = 1.0f - std::exp(-std::min(64.0f, dt) * 0.036f);
+
+    for (int t = 0; t < CapeRig::TRAILS; ++t) {
+        if (t >= set.count) { rig.valid[t] = false; continue; }
+        const float seg = (set.trails[t].anchor > 0.0f ? 1.25f : 2.0f) * s; // capes hang shorter than hair
+        const int strips = set.trails[t].strips;
+        float* rx = rig.x[t];
+        float* ry = rig.y[t];
+        const float ax = px;
+        const float ay = py + set.trails[t].anchor * s;
+
+        if (!rig.valid[t] || std::hypot(rx[0] - ax, ry[0] - ay) > 28.0f) {
+            for (int i = 0; i < strips; ++i) { rx[i] = ax; ry[i] = ay + static_cast<float>(i) * seg; }
+            rig.valid[t] = true;
+        }
+
+        rx[0] = ax;
+        ry[0] = ay;
+        for (int i = 1; i < strips; ++i) {
+            const float prevX = rx[i - 1], prevY = ry[i - 1];
+            rx[i] += (prevX - rx[i]) * k;
+            ry[i] += (prevY + seg - ry[i]) * k;
+            rx[i] = std::min(std::max(rx[i], prevX - 5.0f * s), prevX + 5.0f * s);
+            ry[i] = std::min(std::max(ry[i], prevY + 0.5f * seg), prevY + 1.7f * seg);
+        }
+    }
+}
+
+float capeScaleOf(const PlayerStateSnapshot& ps) {
+    return (!ps.downed && StatusEffects::has(ps.statusEffects, StatusEffectId::Giant)) ? 1.85f : 1.0f;
+}
+
+float roundHalfUp(float v) { return std::floor(v + 0.5f); }
+
+} // namespace
+
+void updateCapes(float dt) {
+    for (auto& lp : g_game.localPlayers) {
+        if (const Data::CapeSet* set = Data::capeStyleFor(lp.state.paletteId)) stepCape(lp.cape, *set, lp.state.x, lp.state.y, capeScaleOf(lp.state), dt);
+        else for (bool& v : lp.cape.valid) v = false;
+    }
+    for (auto& kv : g_game.remotePlayers) {
+        auto& rp = kv.second;
+        if (const Data::CapeSet* set = Data::capeStyleFor(rp.snap.paletteId)) stepCape(rp.cape, *set, rp.displayX, rp.displayY, capeScaleOf(rp.snap), dt);
+        else for (bool& v : rp.cape.valid) v = false;
+    }
+
+    // The Flames skin sheds embers like a burning player does
+    static float flamesFxMs = 0.0f;
+    flamesFxMs += dt;
+    if (flamesFxMs >= 110.0f) {
+        flamesFxMs = 0.0f;
+        for (const auto& lp : g_game.localPlayers) {
+            if (!lp.state.downed && lp.state.paletteId == "flames") spawnFireParticles(lp.state.x, lp.state.y - 3.0f, 1);
+        }
+        for (const auto& kv : g_game.remotePlayers) {
+            const auto& rp = kv.second;
+            if (!rp.snap.downed && rp.snap.paletteId == "flames") spawnFireParticles(rp.displayX, rp.displayY - 3.0f, 1);
+        }
+    }
+}
+
+void drawPlayerCape(const CapeRig& rig, const PlayerStateSnapshot& ps) {
+    const Data::CapeSet* set = Data::capeStyleFor(ps.paletteId);
+    if (!set || ps.downed) return;
+    const float s = std::max(0.5f, capeScaleOf(ps));
+    const float sway = std::sin(g_game.elapsedMs * 0.006f) * 0.5f * s;
+
+    // Trails are drawn in order, so later ones (hair) sit over earlier ones (cape)
+    for (int t = 0; t < set->count; ++t) {
+        if (!rig.valid[t]) continue;
+        const Data::CapeStyle& st = set->trails[t];
+        const int strips = st.strips;
+        const float h = std::ceil((st.anchor > 0.0f ? 1.25f : 2.0f) * s * 1.5f);
+
+        float rx[CapeRig::STRIPS], ry[CapeRig::STRIPS], rw[CapeRig::STRIPS];
+        for (int i = 0; i < strips; ++i) {
+            rw[i] = roundHalfUp(st.widths[i] * s);
+            rx[i] = roundHalfUp(rig.x[t][i] + sway * (static_cast<float>(i) / static_cast<float>(strips - 1)) - st.widths[i] * s * 0.5f);
+            ry[i] = roundHalfUp(rig.y[t][i]);
+        }
+
+        for (int i = 0; i < strips; ++i) g_gfx.fillRect(rx[i] - 1.0f, ry[i], rw[i] + 2.0f, h, 0x100d24);
+        for (int i = 0; i < strips; ++i) {
+            const bool last = (i == strips - 1);
+            g_gfx.fillRect(rx[i], ry[i], rw[i], h, last ? st.trim : st.color);
+            if (!last) g_gfx.fillRect(rx[i] + roundHalfUp(rw[i] * 0.5f) - 1.0f, ry[i], 2.0f, h, st.shade);
+            g_gfx.fillRect(rx[i], ry[i], 1.0f, h, st.edge);
+            g_gfx.fillRect(rx[i] + rw[i] - 1.0f, ry[i], 1.0f, h, st.edge);
+        }
+    }
+}
+
+namespace {
+
+// A pixel-art flame: three stacked bars narrowing to a tip, with a brighter core nested inside
+void flameTongue(float x, float baseY, float h, float widthScale, const uint32_t (&cols)[3], float alpha) {
+    const int px = std::max(1, static_cast<int>(roundHalfUp(widthScale)));
+    auto bar = [&](int w, float from, float to, uint32_t color) {
+        g_gfx.fillRect(roundHalfUp(x - static_cast<float>(w * px) * 0.5f), roundHalfUp(baseY - to),
+                       static_cast<float>(w * px), std::max(1.0f, roundHalfUp(to - from)), color, alpha);
+    };
+    bar(3, 0.0f, h * 0.55f, cols[0]);
+    bar(2, h * 0.55f, h * 0.82f, cols[0]);
+    bar(1, h * 0.82f, h, cols[0]);
+    bar(2, 0.0f, h * 0.4f, cols[1]);
+    bar(1, h * 0.4f, h * 0.65f, cols[1]);
+    bar(1, 0.0f, h * 0.28f, cols[2]);
+}
+
+} // namespace
+
+// Animated fire of the Flames skin (see FlameSystem.ts): tongues behind the sprite, small licks in front of it
+void drawPlayerFlames(const PlayerStateSnapshot& ps, float x, float y, bool front) {
+    if (ps.downed || ps.paletteId != "flames") return;
+    const float s = std::max(0.5f, capeScaleOf(ps));
+    const float t = g_game.elapsedMs;
+
+    if (!front) {
+        static constexpr float TONGUE_X[9] = { -8, -6, -4, -2, 0, 2, 4, 6, 8 };
+        static constexpr float TONGUE_H[9] = { 8, 11, 14, 17, 18, 17, 14, 11, 8 };
+        static constexpr uint32_t COLS[3] = { 0xdc2626, 0xf97316, 0xfbbf24 };
+        for (int i = 0; i < 9; ++i) {
+            const float phase = static_cast<float>(i) * 1.7f;
+            const float flick = std::sin(t * 0.011f + phase) * 0.6f + std::sin(t * 0.0173f + phase * 1.3f) * 0.4f;
+            const float h = std::max(4.0f, TONGUE_H[i] + flick * 4.0f);
+            const float sway = std::sin(t * 0.008f + phase) * 1.3f;
+            flameTongue(x + (TONGUE_X[i] + sway) * s, y + 7.0f * s, h * s, s, COLS, 1.0f);
+        }
+    } else {
+        static constexpr float FRONT_X[4] = { -6, -3, 3, 6 };
+        static constexpr float FRONT_H[4] = { 5, 7, 7, 5 };
+        static constexpr uint32_t COLS[3] = { 0xf97316, 0xfbbf24, 0xfff7c2 };
+        for (int i = 0; i < 4; ++i) {
+            const float phase = 3.0f + static_cast<float>(i) * 2.3f;
+            const float flick = std::sin(t * 0.014f + phase) * 0.6f + std::sin(t * 0.021f + phase * 1.1f) * 0.4f;
+            const float h = std::max(2.0f, FRONT_H[i] + flick * 3.0f);
+            flameTongue(x + FRONT_X[i] * s, y + 9.0f * s, h * s, s * 0.7f, COLS, 0.9f);
+        }
+    }
+}
+
 } // namespace GameSceneMod

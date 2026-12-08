@@ -81,7 +81,7 @@ void startLocalCoopRun() {
     }
     g_localCoopActive = true;
     std::string pet = (g_save.selectedPet == "none") ? "" : g_save.selectedPet;
-    std::string hostName = g_save.playerName.empty() ? "Local Co-op" : g_save.playerName;
+    std::string hostName = sanitizeUsername(g_save.playerName, "Local Co-op");
     g_net.startSolo(hostName, g_localCoopPlayers[0].paletteId, pet);
 
     GameStartParams p;

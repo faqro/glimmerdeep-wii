@@ -104,6 +104,8 @@ SfxMeta sfxMeta(SfxId id) {
         case SfxId::WindGust:      return { A::sfx_wind_gust,         360, 0,   true };
         case SfxId::BossAwaken:    return { A::sfx_boss_awaken,       400, 0,   false };
         case SfxId::BossSpawn:     return { A::sfx_boss_spawn,        420, 0,   false };
+        case SfxId::EnemySpawn:    return { A::sfx_tone_enemy_spawn,  195, 0,   true };
+        case SfxId::Squeak:        return { A::sfx_tone_squeak,       200, 0,   true };
         case SfxId::BossDead:      return { A::sfx_boss_dead,         450, 0,   false };
         case SfxId::BossLaugh:     return { A::sfx_boss_laugh,        320, 0,   false };
         case SfxId::GrappleReel:   return { A::sfx_grapple_reel,      240, 0,   true };
