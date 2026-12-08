@@ -96,6 +96,7 @@ private:
     std::string overrideNostrRelays_;
     std::string overrideMqttBrokers_;
     bool verifyTls_ = true;
+    bool verboseLog_ = false;
 
     wiistero::WiisteroConfig makeConfig(Backend b) const;
     void connectRoomAnyBackend(const std::string& code, bool isHost);

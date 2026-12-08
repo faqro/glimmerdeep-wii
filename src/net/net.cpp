@@ -110,6 +110,7 @@ void Session::loadNetOverrides() {
         if (k == "nostr_relays") overrideNostrRelays_ = v;
         else if (k == "mqtt_brokers") overrideMqttBrokers_ = v;
         else if (k == "verify_tls") verifyTls_ = (v != "0");
+        else if (k == "verbose_log") verboseLog_ = (v == "1");
     }
 }
 
@@ -162,6 +163,13 @@ bool Session::ensureStarted() {
     if (started_) return true;
     if (startFailed_) return false;
     loadNetOverrides();
+    // Wiistero's own log (relay connects and failures, clock correction, ICE/DTLS progress) goes to sd:/glimmerdeep/net.log next to
+    // the game's lines; verbose_log=1 in net.cfg adds the debug level.
+    wiistero::setLogLevel(verboseLog_ ? wiistero::LogLevel::Debug : wiistero::LogLevel::Info);
+    wiistero::setLogHandler([](wiistero::LogLevel lv, const std::string& msg) {
+        static const char* const tags[] = { "D", "I", "W", "E", "-" };
+        logNet("[w%s] %s", tags[static_cast<int>(lv)], msg.c_str());
+    });
     wiistero::WiisteroConfig cfg = makeConfig(backend);
     client_ = std::make_unique<wiistero::Client>(cfg);
     if (!client_->initialize()) {

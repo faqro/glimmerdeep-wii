@@ -28,11 +28,11 @@ Port of [the original game built in Phaser](https://github.com/faqro/glimmerdeep
    ```
    Output: `build/boot.dol`
 
-Wiistero is **not built** here: the configure step downloads the pre-built `wii-ppc` pack of release [`v0.27.0a4`](https://github.com/faqro/wiistero-homebrew/releases/tag/v0.27.0a4)
+Wiistero is **not built** here: the configure step downloads the pre-built `wii-ppc` pack of release [`v0.27.0a5`](https://github.com/faqro/wiistero-homebrew/releases/tag/v0.27.0a5)
 from [faqro/wiistero-homebrew](https://github.com/faqro/wiistero-homebrew), checks it against the SHA-256 pinned in `CMakeLists.txt` and links it (network access needed on the first configure;
 the pack is cached in the build directory). To use another release, change `WIISTERO_TAG` and `WIISTERO_SHA256` (the `archive.sha256` field of that release's
 `wiistero-<version>-wii-ppc.pack.json`), or pass `-DWIISTERO_PACK_DIR=<an unpacked pack>` to use a pack you already have (for example one built from a local `wiistero-homebrew`).
-`cmake/WiiToolchain.cmake` and `cmake/WiisteroFetch.cmake` are copies of the toolchain file and fetch helper from the Wiistero repositories (v0.27.0a4).
+`cmake/WiiToolchain.cmake` and `cmake/WiisteroFetch.cmake` are copies of the toolchain file and fetch helper from the Wiistero repositories (v0.27.0a5).
 
 ## Releases
 Publishing a GitHub Release runs [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds `boot.dol` in the pinned `devkitpro/devkitppc` container (Wiistero is the pinned pre-built pack, downloaded during configure) and attaches `glimmerdeep-wii.zip` (Homebrew Channel layout: `apps/glimmerdeep/{boot.dol,meta.xml}` plus `glimmerdeep/cacert.pem`) and `glimmerdeep-wii-boot.dol` to the release. The workflow can also be run manually (`workflow_dispatch`) to get the build as an artifact. Copy the `apps` and `glimmerdeep` folders to the root of your SD card.

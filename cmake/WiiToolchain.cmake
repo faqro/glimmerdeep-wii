@@ -1,5 +1,5 @@
 # CMake toolchain file for Nintendo Wii homebrew (devkitPro / devkitPPC + libogc), the one the Wiistero Wii pack was built with
-# (copied from faqro/wiistero-homebrew, toolchains/devkitPPC.cmake at v0.27.0a4, without the compat headers that only the library's own build needs).
+# (copied from faqro/wiistero-homebrew, toolchains/devkitPPC.cmake at v0.27.0a5, without the compat headers that only the library's own build needs).
 #
 #   export DEVKITPRO=/opt/devkitpro   (devkitPro pacman: wii-dev)
 #   cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=cmake/WiiToolchain.cmake

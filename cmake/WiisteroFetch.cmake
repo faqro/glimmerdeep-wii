@@ -2,15 +2,15 @@
 # makes `wiistero::wiistero` available. Nothing is built, and nothing needs to be registered anywhere (docs/packs.md).
 #
 #   include(WiisteroFetch.cmake)       # vendor this file, or download it from the core repository at the tag you use
-#   wiistero_use_prebuilt(TARGET windows-x64 TAG v0.27.0a4)
-#   wiistero_use_prebuilt(TARGET wii-ppc GIT https://github.com/faqro/wiistero-homebrew TAG v0.27.0a4)
+#   wiistero_use_prebuilt(TARGET windows-x64 TAG v0.27.0a5)
+#   wiistero_use_prebuilt(TARGET wii-ppc GIT https://github.com/faqro/wiistero-homebrew TAG v0.27.0a5)
 #   target_link_libraries(mygame PRIVATE wiistero::wiistero)
 #
 # Arguments:
 #   TARGET <id>        The target the pack was built for (docs/packs.md lists the IDs). Required.
 #   GIT <url>          The repository that publishes the pack (any GitHub URL, or give BASE_URL). Default: the first-party
 #                      repository for the target (the core for hosted targets, wiistero-homebrew for wii-ppc and 3ds-armv6k).
-#   TAG <tag>          A release tag, e.g. v0.27.0a4. Default: the newest *stable* tag (git ls-remote); PRE also allows
+#   TAG <tag>          A release tag, e.g. v0.27.0a5. Default: the newest *stable* tag (git ls-remote); PRE also allows
 #                      a/b/rc tags. Pin a tag in real projects.
 #   BASE_URL <url>     Where the release assets live for hosts that are not GitHub: <base_url>/<tag>/<asset>.
 #   SHA256 <hash>      Expected SHA-256 of the archive (what wiistero.lock records); a mismatch is an error.
