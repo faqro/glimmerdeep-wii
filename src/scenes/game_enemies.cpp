@@ -1335,7 +1335,7 @@ void updateEnemies(float dt) {
             } else {
                 e.x += e.bubbleDriftVx * sec;
                 e.y += e.bubbleDriftVy * sec;
-                resolveCircleWalls(e.x, e.y, 7.0f, true);
+                resolveCircleWalls(e.x, e.y, 6.0f, true);
                 continue;
             }
         }
@@ -1368,7 +1368,7 @@ void updateEnemies(float dt) {
             e.dashingMs -= dt;
             e.vx = e.dashVx; e.vy = e.dashVy;
             e.x += e.vx * sec; e.y += e.vy * sec;
-            resolveCircleWalls(e.x, e.y, e.isBoss ? 12.0f : 7.0f, true);
+            resolveCircleWalls(e.x, e.y, e.isBoss ? 16.0f : 6.0f, true);
             if (e.dashingMs <= 0.0f) finishDash(e);
             continue;
         }
@@ -1404,7 +1404,7 @@ void updateEnemies(float dt) {
         float wantX = e.vx * sec, wantY = e.vy * sec;
         e.x += wantX;
         e.y += wantY;
-        resolveCircleWalls(e.x, e.y, e.isBoss ? 12.0f : 6.0f, true);
+        resolveCircleWalls(e.x, e.y, e.isBoss ? 16.0f : 6.0f, true);
         if (reposition) {
             // Flank in the opposite direction when a wall stops the sidestep
             float moved = std::hypot(e.x - prevX, e.y - prevY);
@@ -1439,7 +1439,7 @@ void updateEnemies(float dt) {
         if (sepX != 0.0f || sepY != 0.0f) {
             a.x += sepX * sec;
             a.y += sepY * sec;
-            resolveCircleWalls(a.x, a.y, a.isBoss ? 12.0f : 6.0f, true);
+            resolveCircleWalls(a.x, a.y, a.isBoss ? 16.0f : 6.0f, true);
         }
     }
 

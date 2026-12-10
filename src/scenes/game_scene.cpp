@@ -2360,7 +2360,9 @@ void updateGame(float dt) {
             g_game.nyarThrowMs = std::max(0.0f, g_game.nyarThrowMs - dt);
             actor.state.x += g_game.nyarThrowVx * (dt / 1000.0f);
             actor.state.y += g_game.nyarThrowVy * (dt / 1000.0f);
-            resolveCircleWalls(actor.state.x, actor.state.y, 4.0f, true);
+            actor.state.y += 1.0f; // Phaser body is 7x7, centred 1px below the sprite origin
+            resolveCircleWalls(actor.state.x, actor.state.y, 3.5f, true);
+            actor.state.y -= 1.0f;
             continue;
         }
 
@@ -2482,7 +2484,9 @@ void updateGame(float dt) {
             }
         }
 
-        resolveCircleWalls(actor.state.x, actor.state.y, 4.0f, true);
+        actor.state.y += 1.0f; // Phaser body is 7x7, centred 1px below the sprite origin
+        resolveCircleWalls(actor.state.x, actor.state.y, 3.5f, true);
+        actor.state.y -= 1.0f;
         updateHeldWeapons(actor, dt);
         if (actor.beamActive) anyLaser = true;
         if (actor.flameActive) anyFlame = true;
