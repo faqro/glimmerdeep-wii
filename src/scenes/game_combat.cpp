@@ -68,9 +68,11 @@ void broadcastItemFx(const LocalPlayerActor& actor, const std::string& itemId,
 
 } // namespace
 
-void damagePlayer(LocalPlayerActor& actor, int rawDmg, bool fromBurn) {
+// fromProjectile: an enemy projectile still hurts during an Umbral Lance charge, unlike body contact, hazards and everything else
+void damagePlayer(LocalPlayerActor& actor, int rawDmg, bool fromBurn, bool fromProjectile) {
     if (actor.state.name == "ADMIN" || g_net.localName == "ADMIN") return;
-    if (actor.invulnMs > 0.0f || g_game.roomEntryGraceMs > 0.0f || actor.dodgeMs > 0.0f || actor.state.downed) return;
+    const bool chargeBlocks = actor.dodgeMs > 0.0f && !(fromProjectile && actor.lanceChargeMs > 0.0f);
+    if (actor.invulnMs > 0.0f || g_game.roomEntryGraceMs > 0.0f || chargeBlocks || actor.state.downed) return;
     if (!fromBurn && StatusEffects::has(actor.state.statusEffects, StatusEffectId::Giant)) return;
 
     int coreIdx = Inventory::hasArtifact(actor.state.inventory, "everheart_core");
@@ -176,6 +178,20 @@ void damagePlayer(LocalPlayerActor& actor, int rawDmg, bool fromBurn) {
     }
     dropAllHeldItems(actor);
     showToast("You are downed! Wait for a revive!", 0xff5d8f);
+}
+
+void openSecretWallAt(float x, float y) {
+    if (g_game.currentRoom && !g_game.currentRoom->secretRevealed && !g_game.currentRoom->anvilWall) {
+        const auto& conn = g_game.currentRoom->connections;
+        if ((conn.secretNorth && y < 44.0f) || (conn.secretSouth && y > 132.0f) ||
+            (conn.secretWest && x < 44.0f) || (conn.secretEast && x > 132.0f)) {
+            g_game.currentRoom->secretRevealed = true;
+            g_audio.playSfx(SfxId::Unlock);
+            showToast("Secret passage opened!", 0xffe066);
+            auto& ps = g_game.curPlayer();
+            loadRoom(g_game.currentRoom->gx, g_game.currentRoom->gy, ps.x, ps.y);
+        }
+    }
 }
 
 void triggerStarBomb(float x, float y, bool visualOnly) {
@@ -552,6 +568,16 @@ void spawnWeaponAttack(float x, float y, float angle, const std::string& weaponI
     }
 
     const auto* w = Data::findWeapon(weaponId);
+    if (w && w->style == WeaponStyle::LanceCharge) {
+        // Another player's lance charge is shown for its 240ms at their synced position; the damage is applied on their own game
+        if (!isLocal) {
+            g_game.remoteLances[ownerId] = { 240.0f, angle, {} };
+            g_audio.playSfx(SfxId::Stab);
+            g_audio.playSfx(SfxId::Dodge);
+            spawnParticles(x, y, 0xc4a1ff, 8);
+        }
+        return;
+    }
     if (!isLocal && w && (w->style == WeaponStyle::Flamethrower || w->style == WeaponStyle::BeamPrism)) {
         bool prism = (w->style == WeaponStyle::BeamPrism);
         float step = prism ? 3.0f : 4.0f, reach = w->range;
@@ -911,15 +937,17 @@ void useConsumable(LocalPlayerActor& actor, int slotIdx) {
     } else if (id == "grappling_hook") {
         float px = actor.state.x, py = actor.state.y;
         ActiveEnemy* best = nullptr;
-        float bestScore = 1e9f;
+        float bestScore = 1e9f, bestDist = 0.0f;
         for (auto& e : g_game.enemies) {
             if (!e.alive) continue;
             float d = dist2(px, py, e.x, e.y);
             if (d > 140.0f || d < 14.0f) continue;
             float a = std::atan2(e.y - py, e.x - px);
             float diff = std::fabs(std::atan2(std::sin(a - actor.state.aimAngle), std::cos(a - actor.state.aimAngle)));
-            if (diff < 0.7f && d + diff * 40.0f < bestScore) { bestScore = d + diff * 40.0f; best = &e; }
+            if (diff < 0.7f && d + diff * 40.0f < bestScore) { bestScore = d + diff * 40.0f; best = &e; bestDist = d; }
         }
+        // An enemy right next to the player is not a grapple target: the hook flies on to the first wall and hits everything in its path
+        if (best && bestDist < 40.0f) best = nullptr;
         float ang = best ? std::atan2(best->y - py, best->x - px) : actor.state.aimAngle;
         float maxPull = best ? std::max(12.0f, dist2(px, py, best->x, best->y) - 10.0f)
                              : std::max(160.0f, std::hypot((float)g_game.roomWidthPx, (float)g_game.roomHeightPx));
@@ -940,7 +968,9 @@ void useConsumable(LocalPlayerActor& actor, int slotIdx) {
         if (best || wallHit) g_audio.playSfx(SfxId::GrappleHit);
         g_audio.setGrappleReelActive(true);
         actor.invulnMs = std::max(actor.invulnMs, 400.0f);
-        actor.grappleMs = 110.0f;
+        actor.grappleDurMs = std::max(30.0f, std::hypot(destX - px, destY - py));
+        actor.grappleMs = actor.grappleDurMs;
+        actor.grapplePathHit.clear();
         actor.grappleFromX = px; actor.grappleFromY = py;
         actor.grappleToX = destX; actor.grappleToY = destY;
         actor.grappleHookX = hookX; actor.grappleHookY = hookY;
@@ -1024,8 +1054,12 @@ void useConsumable(LocalPlayerActor& actor, int slotIdx) {
         for (auto& e : g_game.enemies) {
             if (!e.alive) continue;
             if (e.isBoss) e.slowedMs = std::max(e.slowedMs, 5000.0f);
-            else e.bubbledMs = std::max(e.bubbledMs, 5000.0f);
+            else e.timeFrozenMs = std::max(e.timeFrozenMs, 5000.0f);
             spawnParticles(e.x, e.y, 0x6ef3ff, 6);
+            sendEnemyMove(e);
+        }
+        for (auto& pr : g_game.projectiles) {
+            if (pr.alive && !pr.fromPlayer) pr.frozenMs = 5000.0f;
         }
         StatusEffects::add(actor.state.statusEffects, StatusEffectId::Sparkling, 5000.0f);
         StatusEffects::add(actor.state.statusEffects, StatusEffectId::Moonblessed, 5000.0f);
@@ -1075,12 +1109,229 @@ void useConsumable(LocalPlayerActor& actor, int slotIdx) {
                     for (auto& e : g_game.enemies) {
                         if (e.alive && dist2(mx, my, e.x, e.y) <= 44.0f) damageEnemy(e, 6.0f);
                     }
+                    for (auto& c : g_game.crates) {
+                        if (c.alive && dist2(mx, my, c.x, c.y) <= 44.0f) smashCrate(c);
+                    }
                 });
             });
         }
     }
 
     Inventory::consumeUse(actor.state.inventory, slotIdx, 1);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Umbral Lance: a short, fast charge that skewers every enemy it passes through (mirrors Phaser tryLanceCharge / updateLanceCharge)
+// ---------------------------------------------------------------------------------------------
+static ActiveEnemy* findEnemyByUid(const std::string& uid) {
+    for (auto& e : g_game.enemies) if (e.alive && e.uid == uid) return &e;
+    return nullptr;
+}
+
+static bool uidIn(const std::vector<std::string>& v, const std::string& uid) {
+    return std::find(v.begin(), v.end(), uid) != v.end();
+}
+
+bool tryLanceCharge(LocalPlayerActor& actor, float angle) {
+    if (actor.attackCooldownMs > 0.0f || actor.dodgeMs > 0.0f || actor.state.downed) return false;
+    const int slot = actor.state.activeSlot;
+    const auto& item = actor.state.inventory[slot];
+    if (!item.valid || item.id != "umbral_lance") return false;
+    const auto* w = Data::findWeapon("umbral_lance");
+    if (!w) return false;
+    if (actor.state.stamina < static_cast<float>(w->staminaCost)) {
+        showToast("Not enough stamina!", 0xff5d8f);
+        return false;
+    }
+    actor.state.stamina -= static_cast<float>(w->staminaCost);
+    const float chargeMs = 240.0f;
+    // The charge is a dash: dash-distance buffs apply to it
+    const float speed = 400.0f * StatusEffects::getDodgeDistanceMultiplier(actor.state.statusEffects);
+    actor.state.aimAngle = angle;
+    actor.lanceAngle = angle;
+    actor.lanceChargeMs = chargeMs;
+    actor.lanceHitUids.clear();
+    actor.lanceImpaledUids.clear();
+    actor.lanceStabMs = 0.0f;
+    actor.lanceTrail.clear();
+    actor.dodgeMs = chargeMs;
+    actor.dodgeVx = std::cos(angle) * speed;
+    actor.dodgeVy = std::sin(angle) * speed;
+    // The 0.5s cooldown starts when the charge ends
+    actor.attackCooldownMs = static_cast<float>(w->cooldownMs) + chargeMs;
+    if (std::cos(angle) != 0.0f) actor.state.flipX = std::cos(angle) < 0.0f;
+    g_audio.playSfx(SfxId::Stab);
+    g_audio.playSfx(SfxId::Dodge);
+    spawnParticles(actor.state.x, actor.state.y, 0xc4a1ff, 8);
+    // Dash-triggered artifacts (Tiny Comet) fire on the charge just like on a normal dash
+    const int cometIdx = Inventory::hasArtifact(actor.state.inventory, "tiny_comet");
+    if (cometIdx != -1) {
+        Inventory::consumeUse(actor.state.inventory, cometIdx, 1);
+        actor.cometTrailActiveMs = chargeMs;
+        actor.cometTrailAccumMs = 20.0f;
+    }
+    triggerCameraShake(260.0f, 1.44f);
+    if (Inventory::consumeUse(actor.state.inventory, slot, 1)) {
+        g_audio.playSfx(SfxId::BreakItem);
+        showToast(std::string(w->name) + " broke!", 0xffe066);
+    }
+    if (g_net.mode != Net::Mode::Solo && g_game.currentRoom) {
+        Net::Json ev = Net::Json::object();
+        ev.set("peerId", actor.state.id);
+        ev.set("gx", g_game.currentRoom->gx); ev.set("gy", g_game.currentRoom->gy);
+        ev.set("x", actor.state.x); ev.set("y", actor.state.y);
+        ev.set("angle", angle);
+        ev.set("weaponId", "umbral_lance");
+        g_net.broadcastAttack(ev);
+    }
+    return true;
+}
+
+void endLanceCharge(LocalPlayerActor& actor, bool grantInvuln) {
+    // A quarter second of invulnerability right after the charge
+    if (grantInvuln) actor.invulnMs = std::max(actor.invulnMs, 250.0f);
+    actor.lanceChargeMs = 0.0f;
+    actor.lanceTrail.clear();
+    actor.lanceHitUids.clear();
+    actor.lanceImpaledUids.clear();
+}
+
+void updateLanceCharge(LocalPlayerActor& actor, float dt) {
+    actor.lanceChargeMs = std::max(0.0f, actor.lanceChargeMs - dt);
+    const auto* w = Data::findWeapon("umbral_lance");
+    if (!w) return;
+    const float a = actor.lanceAngle;
+    const float c = std::cos(a), s = std::sin(a);
+    const float px = actor.state.x, py = actor.state.y;
+    const float headX = px + c * 12.0f, headY = py + s * 12.0f;
+    const float tipU = 34.0f; // enemies speared head-on ride on the lance tip
+    const float PI2 = 1.57079632679f;
+    const float maxX = std::max(22.0f, static_cast<float>(g_game.roomWidthPx) - 22.0f);
+    const float maxY = std::max(22.0f, static_cast<float>(g_game.roomHeightPx) - 22.0f);
+
+    for (auto& e : g_game.enemies) {
+        if (!e.alive || uidIn(actor.lanceHitUids, e.uid)) continue;
+        const float dx = e.x - px, dy = e.y - py;
+        const float u = dx * c + dy * s;
+        const float v = -dx * s + dy * c;
+        const float half = e.isBoss ? 14.0f : 8.0f;
+        if (u >= 2.0f && u <= 44.0f && std::fabs(v) <= half) {
+            // Directly in front: skewered. Regular enemies are carried on the tip and keep being stabbed; bosses just take the hit
+            actor.lanceHitUids.push_back(e.uid);
+            spawnParticles(e.x, e.y, 0xc4a1ff, 6);
+            damageEnemy(e, w->damage, e.isBoss, a);
+            if (!e.isBoss && e.alive) actor.lanceImpaledUids.push_back(e.uid);
+            triggerCameraShake(100.0f, 1.2f);
+        } else if (u >= -4.0f && u <= 46.0f && std::fabs(v) <= (e.isBoss ? 30.0f : 24.0f)) {
+            // Slightly off to one side: thrown out in that direction
+            actor.lanceHitUids.push_back(e.uid);
+            spawnParticles(e.x, e.y, 0xc4a1ff, 4);
+            const float sideA = a + (v > 0.0f ? PI2 : -PI2);
+            damageEnemy(e, 1.0f, true, sideA);
+            if (e.alive && !e.isBoss) {
+                const float nx = std::clamp(e.x + std::cos(sideA) * 12.0f, 22.0f, maxX);
+                const float ny = std::clamp(e.y + std::sin(sideA) * 12.0f, 22.0f, maxY);
+                if (!isPointSolid(nx, ny, false)) { e.x = nx; e.y = ny; }
+            }
+            triggerCameraShake(70.0f, 0.72f);
+        }
+    }
+    hitNyarlathotepArm(headX, headY, 18.0f, w->damage);
+
+    // The lance smashes any crate its head runs into
+    for (auto& cr : g_game.crates) {
+        if (!cr.alive) continue;
+        const float cu = (cr.x - px) * c + (cr.y - py) * s;
+        const float cv = -(cr.x - px) * s + (cr.y - py) * c;
+        if (cu >= 0.0f && cu <= 48.0f && std::fabs(cv) <= 12.0f) smashCrate(cr);
+    }
+
+    // Carry the impaled enemies along with the tip and stab them repeatedly
+    actor.lanceStabMs += dt;
+    const bool stab = actor.lanceStabMs >= 70.0f;
+    if (stab) actor.lanceStabMs -= 70.0f;
+    const std::vector<std::string> impaled = actor.lanceImpaledUids;
+    for (const auto& uid : impaled) {
+        ActiveEnemy* e = findEnemyByUid(uid);
+        if (!e) {
+            actor.lanceImpaledUids.erase(std::remove(actor.lanceImpaledUids.begin(), actor.lanceImpaledUids.end(), uid), actor.lanceImpaledUids.end());
+            continue;
+        }
+        const float cx = std::clamp(px + c * tipU, 22.0f, maxX);
+        const float cy = std::clamp(py + s * tipU, 22.0f, maxY);
+        if (!isPointSolid(cx, cy, false)) {
+            e->x = cx; e->y = cy;
+            if (!isRoomAuthority()) sendEnemyMove(*e, cx, cy);
+        }
+        e->vx = e->vy = 0.0f;
+        if (stab) {
+            spawnParticles(e->x, e->y, 0xd8bfff, 2);
+            damageEnemy(*e, 1.0f);
+            if (!e->alive) actor.lanceImpaledUids.erase(std::remove(actor.lanceImpaledUids.begin(), actor.lanceImpaledUids.end(), uid), actor.lanceImpaledUids.end());
+        }
+    }
+
+    actor.lanceTrail.push_back({ px, py });
+    if (actor.lanceTrail.size() > 7) actor.lanceTrail.erase(actor.lanceTrail.begin());
+    if (actor.lanceChargeMs <= 0.0f) endLanceCharge(actor, true);
+}
+
+// The lance as Phaser draws it: speed streaks, fading head afterimages, tapered shaft, collar and a needle-sharp head with a tip glint
+void drawLanceShape(float x, float y, float angle, const std::vector<std::pair<float, float>>& trail) {
+    const float cs = std::cos(angle), sn = std::sin(angle);
+    auto pt = [&](float ox, float oy, float u, float v, float& rx, float& ry) { rx = ox + cs * u - sn * v; ry = oy + sn * u + cs * v; };
+    auto tri = [&](float ox, float oy, float u0, float v0, float u1, float v1, float u2, float v2, uint32_t col, float alpha) {
+        float ax, ay, bx, by, cx, cy;
+        pt(ox, oy, u0, v0, ax, ay); pt(ox, oy, u1, v1, bx, by); pt(ox, oy, u2, v2, cx, cy);
+        g_gfx.fillTriangle(ax, ay, bx, by, cx, cy, col, alpha);
+    };
+    auto quad = [&](float ox, float oy, float u0, float v0, float u1, float v1, float u2, float v2, float u3, float v3, uint32_t col, float alpha) {
+        tri(ox, oy, u0, v0, u1, v1, u2, v2, col, alpha);
+        tri(ox, oy, u0, v0, u2, v2, u3, v3, col, alpha);
+    };
+    // Speed streaks behind the charge
+    for (float v : { -7.0f, -3.5f, 0.0f, 3.5f, 7.0f }) {
+        const float len = 16.0f - std::fabs(v) + 10.0f;
+        float sx, sy, ex, ey;
+        pt(x, y, -8.0f, v, sx, sy);
+        pt(x, y, -8.0f - len, v, ex, ey);
+        g_gfx.drawLine(sx, sy, ex, ey, 1.4f, 0xb48cff, 0.5f - std::fabs(v) * 0.03f);
+    }
+    // Fading afterimages of the lance head along the path
+    for (size_t i = 0; i < trail.size(); ++i) {
+        const float k = static_cast<float>(i + 1) / static_cast<float>(trail.size());
+        tri(trail[i].first, trail[i].second, 26.0f, 3.2f, 44.0f, 0.0f, 26.0f, -3.2f, 0x8b5cf6, 0.18f * k);
+    }
+    // The lance: tapered shaft, collar, then a long needle-sharp head
+    quad(x, y, -6.0f, 1.8f, 24.0f, 1.2f, 24.0f, -1.2f, -6.0f, -1.8f, 0x4c1d95, 1.0f);
+    quad(x, y, -6.0f, -0.2f, 24.0f, -0.2f, 24.0f, -1.0f, -6.0f, -1.6f, 0x8b5cf6, 0.9f);
+    quad(x, y, 22.0f, 3.6f, 27.0f, 3.6f, 27.0f, -3.6f, 22.0f, -3.6f, 0xc4a1ff, 1.0f);
+    tri(x, y, 27.0f, 3.4f, 48.0f, 0.0f, 27.0f, -3.4f, 0xd8bfff, 1.0f);
+    tri(x, y, 27.0f, 0.1f, 48.0f, 0.0f, 27.0f, 1.6f, 0x8b5cf6, 0.55f);
+    float ax, ay, bx, by, cx, cy;
+    pt(x, y, 27.0f, 3.4f, ax, ay); pt(x, y, 48.0f, 0.0f, bx, by); pt(x, y, 27.0f, -3.4f, cx, cy);
+    g_gfx.drawLine(ax, ay, bx, by, 1.0f, 0xffffff, 0.95f);
+    g_gfx.drawLine(cx, cy, bx, by, 1.0f, 0xffffff, 0.95f);
+    g_gfx.fillCircle(bx, by, 1.4f, 0xffffff, 0.9f);
+}
+
+void updateRemoteLances(float dt) {
+    for (auto it = g_game.remoteLances.begin(); it != g_game.remoteLances.end();) {
+        it->second.msLeft -= dt;
+        auto rp = g_game.remotePlayers.find(it->first);
+        if (it->second.msLeft <= 0.0f || rp == g_game.remotePlayers.end()) { it = g_game.remoteLances.erase(it); continue; }
+        it->second.trail.push_back({ rp->second.displayX, rp->second.displayY });
+        if (it->second.trail.size() > 7) it->second.trail.erase(it->second.trail.begin());
+        ++it;
+    }
+}
+
+void drawRemoteLances() {
+    for (const auto& kv : g_game.remoteLances) {
+        auto rp = g_game.remotePlayers.find(kv.first);
+        if (rp == g_game.remotePlayers.end()) continue;
+        drawLanceShape(rp->second.displayX, rp->second.displayY, kv.second.angle, kv.second.trail);
+    }
 }
 
 void handlePrimaryAttack(LocalPlayerActor& actor) {
@@ -1097,6 +1348,7 @@ void handlePrimaryAttack(LocalPlayerActor& actor) {
         const auto* w = Data::findWeapon(item.id);
         if (!w) return;
         if (w->style == WeaponStyle::BeamPrism || w->style == WeaponStyle::Flamethrower) return;
+        if (w->style == WeaponStyle::LanceCharge) { tryLanceCharge(actor, actor.state.aimAngle); return; }
         if (w->staminaCost > 0) {
             if (actor.state.stamina < static_cast<float>(w->staminaCost)) {
                 showToast("Not enough stamina!", 0xff5d8f);
@@ -1457,6 +1709,45 @@ void updatePrismBeams(float dt) {
     }
 }
 
+// Contact check for an enemy projectile that hangs time-frozen: it hurts anyone touching it exactly like a flying one would
+static void frozenEnemyProjectileContact(ActiveProjectile& pr) {
+    for (auto& lp : g_game.localPlayers) {
+        if (lp.state.downed) continue;
+        float d = dist2(pr.x, pr.y, lp.state.x, lp.state.y);
+        if (StatusEffects::has(lp.state.statusEffects, StatusEffectId::Starward) && d < 15.0f) {
+            pr.fromPlayer = true;
+            pr.ownerId = lp.state.id;
+            pr.vx *= -1.45f; pr.vy *= -1.45f;
+            pr.lifeMs = 1400.0f;
+            pr.hitUids.clear();
+            pr.color = 0x6ef3ff;
+            g_audio.playSfx(SfxId::Swing);
+            spawnParticles(pr.x, pr.y, 0x6ef3ff, 4);
+            return;
+        }
+        if (lp.dodgeMs > 0.0f && d < 10.0f) {
+            pr.alive = false;
+            return;
+        }
+        if (d < 10.0f) {
+            for (auto& e : g_game.enemies) if (e.uid == pr.shooterUid) e.blockedShots = 0;
+            if (pr.burns) StatusEffects::add(lp.state.statusEffects, StatusEffectId::Burning, 3000.0f);
+            if (pr.hasInflictEffect) StatusEffects::add(lp.state.statusEffects, pr.inflictEffect, pr.inflictDurationMs > 0.0f ? pr.inflictDurationMs : 2500.0f);
+            if (pr.slimeSplatter) spawnSlimeSplatter(pr.x, pr.y, true);
+            if (pr.sporeBurst) spawnEnemySporeBurst(pr.x, pr.y, pr.damage, pr.color);
+            damagePlayer(lp, static_cast<int>(pr.damage), false, true);
+            pr.alive = false;
+            return;
+        }
+    }
+    for (auto& sk : g_game.skeletons) {
+        if (!sk.alive || dist2(pr.x, pr.y, sk.x, sk.y) >= 9.0f) continue;
+        damageSkeleton(sk, pr.damage);
+        pr.alive = false;
+        return;
+    }
+}
+
 void updateProjectiles(float dt) {
     float sec = dt / 1000.0f;
     float frames = dt / 16.67f;
@@ -1467,6 +1758,12 @@ void updateProjectiles(float dt) {
         if (i >= static_cast<int>(g_game.projectiles.size())) continue;
         auto& pr = g_game.projectiles[i];
         if (!pr.alive) { g_game.projectiles.erase(g_game.projectiles.begin() + i); continue; }
+
+        if (!pr.fromPlayer && pr.frozenMs > 0.0f) {
+            pr.frozenMs = std::max(0.0f, pr.frozenMs - dt);
+            frozenEnemyProjectileContact(pr);
+            continue;
+        }
 
         if (pr.netSynced) {
             pr.lifeMs -= dt;
@@ -1602,7 +1899,11 @@ void updateProjectiles(float dt) {
             } else {
                 float spd = std::max(1.0f, std::hypot(pr.vx, pr.vy));
                 if (pr.starBomb) triggerStarBomb(pr.x, pr.y, pr.fromRemoteEvent);
-                else if (pr.starShatter) spawnStarShatterShards(pr.x - pr.vx / spd * 4.0f, pr.y - pr.vy / spd * 4.0f, pr.ownerId);
+                else if (pr.starShatter) {
+                    const float sx = pr.x - pr.vx / spd * 4.0f, sy = pr.y - pr.vy / spd * 4.0f;
+                    spawnStarShatterShards(sx, sy, pr.ownerId);
+                    if (!pr.fromRemoteEvent) openSecretWallAt(sx, sy);
+                }
                 else if (pr.sporeBurst) spawnEnemySporeBurst(pr.x, pr.y, pr.damage, pr.color);
                 else if (pr.healsAlly) dropMissedSyringe(pr, pr.x - pr.vx / spd * 6.0f, pr.y - pr.vy / spd * 6.0f);
                 else {
@@ -1792,7 +2093,7 @@ void updateProjectiles(float dt) {
                     if (pr.hasInflictEffect) StatusEffects::add(lp.state.statusEffects, pr.inflictEffect, pr.inflictDurationMs > 0.0f ? pr.inflictDurationMs : 2500.0f);
                     if (pr.slimeSplatter) spawnSlimeSplatter(pr.x, pr.y, true);
                     if (pr.sporeBurst) spawnEnemySporeBurst(pr.x, pr.y, pr.damage, pr.color);
-                    damagePlayer(lp, static_cast<int>(pr.damage));
+                    damagePlayer(lp, static_cast<int>(pr.damage), false, true);
                     pr.alive = false;
                     done = true;
                     break;
@@ -1813,16 +2114,39 @@ void updateGrapples(float dt) {
     for (auto& a : g_game.localPlayers) {
         if (a.grappleMs <= 0.0f) continue;
         a.grappleMs -= dt;
-        float t = 1.0f - std::max(0.0f, a.grappleMs) / 110.0f;
-        float e = 1.0f - (1.0f - t) * (1.0f - t);
+        float t = 1.0f - std::max(0.0f, a.grappleMs) / a.grappleDurMs;
+        float e = t; // linear: constant pull speed
         a.state.x = a.grappleFromX + (a.grappleToX - a.grappleFromX) * e;
         a.state.y = a.grappleFromY + (a.grappleToY - a.grappleFromY) * e;
+        if (a.grappleTargetUid.empty()) { // flying along a line: enemies are hit, and flash, as the player passes through them
+            for (auto& e2 : g_game.enemies) {
+                if (!e2.alive || std::find(a.grapplePathHit.begin(), a.grapplePathHit.end(), &e2) != a.grapplePathHit.end()) continue;
+                if (dist2(e2.x, e2.y, a.state.x, a.state.y) <= (e2.isBoss ? 18.0f : 14.0f)) {
+                    a.grapplePathHit.push_back(&e2);
+                    damageEnemy(e2, 2.0f, true, a.grappleAngle);
+                }
+            }
+        }
         if (a.grappleMs > 0.0f) continue;
         a.state.x = a.grappleToX; a.state.y = a.grappleToY;
         g_audio.setGrappleReelActive(false);
         ActiveEnemy* direct = nullptr;
         if (!a.grappleTargetUid.empty())
             for (auto& e2 : g_game.enemies) if (e2.alive && e2.uid == a.grappleTargetUid) { direct = &e2; break; }
+        // Launched along a line (no enemy target): every enemy on or near that line is hit once
+        std::vector<const ActiveEnemy*>& pathHit = a.grapplePathHit;
+        if (a.grappleTargetUid.empty()) {
+            const float sdx = a.grappleToX - a.grappleFromX, sdy = a.grappleToY - a.grappleFromY;
+            const float segSq = sdx * sdx + sdy * sdy;
+            for (auto& e2 : g_game.enemies) {
+                if (!e2.alive || std::find(pathHit.begin(), pathHit.end(), &e2) != pathHit.end()) continue;
+                float t = segSq > 0.0f ? std::clamp(((e2.x - a.grappleFromX) * sdx + (e2.y - a.grappleFromY) * sdy) / segSq, 0.0f, 1.0f) : 0.0f;
+                if (dist2(e2.x, e2.y, a.grappleFromX + sdx * t, a.grappleFromY + sdy * t) <= (e2.isBoss ? 18.0f : 14.0f)) {
+                    pathHit.push_back(&e2);
+                    damageEnemy(e2, 2.0f, true, a.grappleAngle);
+                }
+            }
+        }
         if (direct) {
             g_audio.playSfx(SfxId::HeavySlam);
             float bx = direct->x, by = direct->y;
@@ -1835,7 +2159,7 @@ void updateGrapples(float dt) {
         } else if (a.grappleTargetUid.empty() && a.grappleWallHit) {
             bool slammed = false;
             for (auto& e2 : g_game.enemies) {
-                if (!e2.alive) continue;
+                if (!e2.alive || std::find(pathHit.begin(), pathHit.end(), &e2) != pathHit.end()) continue;
                 float d = dist2(a.grappleHookX, a.grappleHookY, e2.x, e2.y);
                 if (d <= 28.0f) {
                     damageEnemy(e2, 2.0f, true, d > 2.0f ? std::atan2(e2.y - a.grappleHookY, e2.x - a.grappleHookX) : a.grappleAngle);

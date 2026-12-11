@@ -82,6 +82,52 @@ void spawnEnemyEntity(const std::string& uid, const std::string& defId, float x,
     g_game.enemies.push_back(e);
 }
 
+void putEnemyStatus(Net::Json& ev, const ActiveEnemy& e) {
+    Net::Json st = Net::Json::object();
+    bool any = false;
+    auto put = [&](const char* key, float ms) {
+        if (ms <= 0.0f) return;
+        st.set(key, static_cast<int>(ms));
+        any = true;
+    };
+    put("slowedMs", e.slowedMs);
+    put("burningMs", e.burningMs);
+    put("frostSlowMs", e.frostSlowMs);
+    put("windSlowMs", e.windSlowMs);
+    put("frozenMs", e.frozenMs);
+    put("bubbledMs", e.bubbledMs);
+    put("timeFrozenMs", e.timeFrozenMs);
+    if (any) ev.set("status", st);
+}
+
+// Statuses only ever extend
+void applyEnemyStatus(ActiveEnemy& e, const Net::Json& st) {
+    auto num = [&](const char* key) { return static_cast<float>(st.get(key).asNumber(0.0)); };
+    e.slowedMs = std::max(e.slowedMs, num("slowedMs"));
+    e.burningMs = std::max(e.burningMs, num("burningMs"));
+    e.frostSlowMs = std::max(e.frostSlowMs, num("frostSlowMs"));
+    e.windSlowMs = std::max(e.windSlowMs, num("windSlowMs"));
+    if (e.isBoss) return;
+    float fz = num("frozenMs");
+    if (fz > e.frozenMs) { e.frozenMs = fz; e.iceHits = 0; }
+    e.bubbledMs = std::max(e.bubbledMs, num("bubbledMs"));
+    e.timeFrozenMs = std::max(e.timeFrozenMs, num("timeFrozenMs"));
+}
+
+// A non-simulating peer afflicted an enemy with an item (hourglass): the room's simulator applies it
+void sendEnemyMove(const ActiveEnemy& e, float x, float y) {
+    if (g_net.mode == Net::Mode::Solo || isRoomAuthority() || !g_game.currentRoom) return;
+    Net::Json ev = Net::Json::object();
+    ev.set("peerId", g_game.curPlayer().id);
+    ev.set("gx", g_game.currentRoom->gx); ev.set("gy", g_game.currentRoom->gy);
+    ev.set("kind", "enemy_move");
+    ev.set("targetId", e.uid);
+    if (x >= 0.0f) ev.set("x", x);
+    if (y >= 0.0f) ev.set("y", y);
+    putEnemyStatus(ev, e);
+    g_net.broadcastInteract(ev);
+}
+
 void damageEnemy(ActiveEnemy& enemy, float dmg, bool hasKb, float kbAngle) {
     if (!enemy.alive || enemy.spawnInMs > 0.0f) return;
     g_game.hurtAnyEnemy = true;
@@ -102,6 +148,7 @@ void damageEnemy(ActiveEnemy& enemy, float dmg, bool hasKb, float kbAngle) {
         ev.set("targetId", enemy.uid);
         ev.set("uses", dmg);
         if (hasKb) ev.set("x", kbAngle);
+        putEnemyStatus(ev, enemy);
         g_net.broadcastInteract(ev);
         return;
     }
@@ -1326,6 +1373,11 @@ void updateEnemies(float dt) {
                 continue;
             }
         }
+        if (e.timeFrozenMs > 0.0f) {
+            e.timeFrozenMs = std::max(0.0f, e.timeFrozenMs - dt);
+            e.vx = e.vy = 0.0f;
+            continue;
+        }
         if (e.bubbledMs > 0.0f) {
             e.bubbledMs -= dt;
             if (e.bubbledMs <= 0.0f) {
@@ -1799,6 +1851,7 @@ void renderEnemiesAndBossFx(const std::function<void(float, std::function<void()
         TintMode tm = TintMode::Multiply;
         if (e.hitFlashMs > 0.0f) { tint = 0xffffff; tm = TintMode::Fill; }
         else if (e.defId == "tutorial_dummy") tint = 0xd4a373;
+        else if (e.timeFrozenMs > 0.0f) tint = 0x9bdcff;
         else if (e.hasTint) tint = e.tintRgb;
         else if (e.netTint) tint = e.netTint;
         else if (e.isElite) tint = 0xffd275;

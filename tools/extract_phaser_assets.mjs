@@ -27,6 +27,13 @@ export { registerPixelFont } from ${JSON.stringify(path.join(phaserRoot, 'src', 
 const bundle = await rolldown({
   input: entryTs,
   external: ['phaser'],
+  // The Phaser sources read build flags from import.meta.env, which does not exist in this bundle
+  transform: { define: {
+    'import.meta.env.VITE_KAIOS': '"false"',
+    'import.meta.env.VITE_MOBILE': '"false"',
+    'import.meta.env.VITE_ANDROID_TV': '"false"',
+    'import.meta.env.VITE_DESKTOP': '"false"',
+  } },
 });
 await bundle.write({
   file: path.join(tmpDir, 'bundle.js'),

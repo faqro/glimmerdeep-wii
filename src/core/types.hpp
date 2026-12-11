@@ -82,6 +82,7 @@ enum class WeaponStyle : uint8_t {
     FanSpread,
     Flamethrower,
     LightningHorn,
+    LanceCharge,
     NecromancyStaff,
     BeamPrism
 };

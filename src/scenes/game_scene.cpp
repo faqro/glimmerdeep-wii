@@ -1035,7 +1035,21 @@ void setupNetworkingCallbacks() {
             if (g_game.currentRoom && gx == g_game.currentRoom->gx && gy == g_game.currentRoom->gy && isRoomAuthority()) {
                 for (auto& e : g_game.enemies) {
                     if (e.alive && e.uid == tid) {
+                        if (ev.has("status")) applyEnemyStatus(e, ev.get("status"));
                         damageEnemy(e, dmg, ev.has("x"), static_cast<float>(ev.get("x").asNumber(0.0)));
+                        break;
+                    }
+                }
+            }
+        } else if (kind == "enemy_move" && gx >= 0 && gx < 6 && gy >= 0 && gy < 6) {
+            if (g_game.currentRoom && gx == g_game.currentRoom->gx && gy == g_game.currentRoom->gy && isRoomAuthority()) {
+                for (auto& e : g_game.enemies) {
+                    if (e.alive && e.uid == tid) {
+                        if (ev.has("x") && ev.has("y")) {
+                            e.x = std::max(20.0f, std::min(std::max(20.0f, g_game.roomWidthPx - 20.0f), static_cast<float>(ev.get("x").asNumber(e.x))));
+                            e.y = std::max(20.0f, std::min(std::max(20.0f, g_game.roomHeightPx - 20.0f), static_cast<float>(ev.get("y").asNumber(e.y))));
+                        }
+                        if (ev.has("status")) applyEnemyStatus(e, ev.get("status"));
                         break;
                     }
                 }
@@ -1250,6 +1264,7 @@ void setupNetworkingCallbacks() {
                             float fz = static_cast<float>(es.get("frozenMs").asNumber(0.0));
                             if (fz > ae.frozenMs) { ae.frozenMs = fz; ae.iceHits = 0; }
                             ae.bubbledMs = std::max(ae.bubbledMs, static_cast<float>(es.get("bubbledMs").asNumber(0.0)));
+                            ae.timeFrozenMs = std::max(ae.timeFrozenMs, static_cast<float>(es.get("timeFrozenMs").asNumber(0.0)));
                         }
                         break;
                     }
@@ -2185,6 +2200,7 @@ void enterGame(const GameStartParams& params) {
 
 void updateGame(float dt) {
     if (g_net.mode != Net::Mode::Solo) g_net.update();
+    updateRemoteLances(dt);
     if (g_game.toastMs > 0.0f) g_game.toastMs -= dt;
     if (g_game.shakeMs > 0.0f) g_game.shakeMs = std::max(0.0f, g_game.shakeMs - dt);
 
@@ -2378,7 +2394,14 @@ void updateGame(float dt) {
             else { actor.spikePinnedMs = std::max(0.0f, actor.spikePinnedMs - dt); continue; }
         }
 
-        if (!overlays && inp.dodgeDown && actor.dodgeMs <= 0.0f && actor.state.stamina >= 1.0f) {
+        // The Umbral Lance's charge replaces the dash: the dash button triggers it too (and never falls back to a normal dash)
+        const auto& heldForDash = actor.state.inventory[actor.state.activeSlot];
+        const bool lanceHeld = heldForDash.valid && heldForDash.id == "umbral_lance";
+        if (!overlays && lanceHeld && inp.dodgeDown && actor.dodgeMs <= 0.0f && actor.spikePinnedMs <= 0.0f) {
+            tryLanceCharge(actor, actor.state.aimAngle);
+        }
+
+        if (!overlays && !lanceHeld && inp.dodgeDown && actor.dodgeMs <= 0.0f && actor.state.stamina >= 1.0f) {
             actor.state.stamina -= 1.0f;
             actor.dodgeMs = 200.0f;
             float ddx = (inp.moveX != 0.0f || inp.moveY != 0.0f) ? inp.moveX : std::cos(actor.state.aimAngle);
@@ -2407,6 +2430,7 @@ void updateGame(float dt) {
             actor.state.x += actor.dodgeVx * (dt / 1000.0f);
             actor.state.y += actor.dodgeVy * (dt / 1000.0f);
             actor.state.animState = "dodge";
+            if (actor.lanceChargeMs > 0.0f) updateLanceCharge(actor, dt);
             if (actor.cometTrailActiveMs > 0.0f) {
                 actor.cometTrailActiveMs -= dt;
                 actor.cometTrailAccumMs += dt;
@@ -2416,6 +2440,7 @@ void updateGame(float dt) {
                 }
             }
         } else {
+            if (actor.lanceChargeMs > 0.0f) endLanceCharge(actor, true); // charge cut short
             actor.state.dodging = false;
             float modMult = (g_game.floor.modifier == LevelModifierId::EnchantedFloors) ? 1.15f : 1.0f;
             float windMult = (actor.windSlowMs > 0.0f) ? 0.5f : 1.0f;
@@ -2564,7 +2589,7 @@ void updateGame(float dt) {
     for (const auto& h : g_game.hazards) {
         if (!gracePassed) break;
         for (auto& lp : g_game.localPlayers) {
-            if (!lp.state.downed && lp.dodgeMs <= 0.0f && dist2(lp.state.x, lp.state.y, h.x, h.y) < 10.0f) {
+            if (!lp.state.downed && lp.dodgeMs <= 0.0f && lp.grappleMs <= 0.0f && lp.lanceChargeMs <= 0.0f && dist2(lp.state.x, lp.state.y, h.x, h.y) < 10.0f) { // mid-grapple flight passes over lava / acid
                 damagePlayer(lp, 1);
             }
         }
@@ -2572,7 +2597,7 @@ void updateGame(float dt) {
     for (auto& s : g_game.spikes) {
         bool onGrate = false;
         for (const auto& lp : g_game.localPlayers) {
-            if (gracePassed && !lp.state.downed && lp.dodgeMs <= 0.0f && std::fabs(lp.state.x - s.x) < 8.0f && std::fabs(lp.state.y - s.y) < 8.0f) onGrate = true;
+            if (gracePassed && !lp.state.downed && lp.dodgeMs <= 0.0f && lp.grappleMs <= 0.0f && lp.lanceChargeMs <= 0.0f && std::fabs(lp.state.x - s.x) < 8.0f && std::fabs(lp.state.y - s.y) < 8.0f) onGrate = true;
         }
         if (s.state == 0) {
             if (onGrate) {
@@ -2596,7 +2621,7 @@ void updateGame(float dt) {
             if (onGrate && !s.hitThisCycle) {
                 s.hitThisCycle = true;
                 for (auto& lp : g_game.localPlayers) {
-                    if (!lp.state.downed && lp.dodgeMs <= 0.0f && std::fabs(lp.state.x - s.x) < 8.0f && std::fabs(lp.state.y - s.y) < 8.0f) {
+                    if (!lp.state.downed && lp.dodgeMs <= 0.0f && lp.grappleMs <= 0.0f && lp.lanceChargeMs <= 0.0f && std::fabs(lp.state.x - s.x) < 8.0f && std::fabs(lp.state.y - s.y) < 8.0f) {
                         lp.spikePinnedMs = std::min(s.timerMs, 250.0f); // brief hold; spikes stay out longer
                         damagePlayer(lp, 1);
                     }
@@ -2934,6 +2959,7 @@ void updateGame(float dt) {
                     if (e.windSlowMs > 0.0f) eo.set("windSlowMs", static_cast<int>(e.windSlowMs));
                     if (e.frozenMs > 0.0f) eo.set("frozenMs", static_cast<int>(e.frozenMs));
                     if (e.bubbledMs > 0.0f) eo.set("bubbledMs", static_cast<int>(e.bubbledMs));
+                    if (e.timeFrozenMs > 0.0f) eo.set("timeFrozenMs", static_cast<int>(e.timeFrozenMs));
                     if (e.hasTint && e.tintRgb != 0xffffff) eo.set("tn", static_cast<int>(e.tintRgb));
                     enArr.push(eo);
                 }
@@ -3042,6 +3068,90 @@ void updateGame(float dt) {
                 ws.set("players", plArr);
                 g_net.broadcastWorldSync(ws);
             }
+        }
+    }
+}
+
+// Wandering Eye: nearest closed hidden room (BFS over opened passages), otherwise the floor's boss room.
+// dir = direction to leave the start room by (or the cracked wall's direction when wall is set); false when there is nothing to point at.
+struct EyeGoal { Direction dir = Direction::North; bool wall = false; bool hasNext = false; int nextGx = 0, nextGy = 0; };
+
+static bool findWanderingEyeGoal(int gx, int gy, EyeGoal& out) {
+    struct Step { Direction dir; int dx, dy; };
+    static const Step steps[4] = { { Direction::North, 0, -1 }, { Direction::South, 0, 1 }, { Direction::East, 1, 0 }, { Direction::West, -1, 0 } };
+    auto sideOpen = [](const RoomConnection& c, int i) { return i == 0 ? c.north : i == 1 ? c.south : i == 2 ? c.east : c.west; };
+    auto secretOn = [](const RoomConnection& c, int i) { return i == 0 ? c.secretNorth : i == 1 ? c.secretSouth : i == 2 ? c.secretEast : c.secretWest; };
+    auto closedSecret = [&](const RoomData& r) -> int {
+        if (r.type == RoomType::Secret || r.secretRevealed || r.anvilWall) return -1;
+        for (int i = 0; i < 4; ++i) if (secretOn(r.connections, i)) return i;
+        return -1;
+    };
+    struct Node { int gx, gy, first, nx, ny; };
+    for (int pass = 0; pass < 2; ++pass) {
+        bool seen[6][6] = {};
+        std::vector<Node> queue;
+        queue.push_back({ gx, gy, -1, 0, 0 });
+        seen[gy][gx] = true;
+        for (size_t qi = 0; qi < queue.size(); ++qi) {
+            const Node cur = queue[qi];
+            const RoomData& r = g_game.floor.rooms[cur.gy][cur.gx];
+            const bool goal = pass == 0 ? closedSecret(r) >= 0 : r.type == RoomType::Boss;
+            if (goal) {
+                if (pass == 0 && cur.first < 0) { out.dir = steps[closedSecret(r)].dir; out.wall = true; out.hasNext = false; return true; }
+                if (cur.first < 0) return false;
+                out.dir = steps[cur.first].dir; out.wall = false; out.hasNext = true; out.nextGx = cur.nx; out.nextGy = cur.ny;
+                return true;
+            }
+            for (int i = 0; i < 4; ++i) {
+                if (!(sideOpen(r.connections, i) || (secretOn(r.connections, i) && r.secretRevealed))) continue;
+                const int nx = cur.gx + steps[i].dx, ny = cur.gy + steps[i].dy;
+                if (nx < 0 || nx >= 6 || ny < 0 || ny >= 6 || seen[ny][nx] || !g_game.floor.rooms[ny][nx].exists) continue;
+                seen[ny][nx] = true;
+                queue.push_back({ nx, ny, cur.first < 0 ? i : cur.first, cur.first < 0 ? nx : cur.nx, cur.first < 0 ? ny : cur.ny });
+            }
+        }
+    }
+    return false;
+}
+
+// Soft purple glowing trail on the floor from each Wandering Eye holder towards the exit (or cracked wall) of the route
+static void drawWanderingEyeTrail() {
+    if (g_game.isTutorial || g_game.transitioningLevel || !g_game.currentRoom) return;
+    const float now = g_game.elapsedMs;
+    const float w = static_cast<float>(g_game.roomWidthPx), h = static_cast<float>(g_game.roomHeightPx);
+    for (const auto& lp : g_game.localPlayers) {
+        if (lp.state.downed) continue;
+        const auto& item = lp.state.inventory[lp.state.activeSlot];
+        if (!item.valid || item.id != "wandering_eye") continue;
+        EyeGoal goal;
+        if (!findWanderingEyeGoal(g_game.currentRoom->gx, g_game.currentRoom->gy, goal)) continue;
+        float tx, ty;
+        switch (goal.dir) {
+            case Direction::North: tx = w * 0.5f; ty = 14.0f; break;
+            case Direction::South: tx = w * 0.5f; ty = h - 14.0f; break;
+            case Direction::West:  tx = 14.0f;    ty = h * 0.5f; break;
+            default:               tx = w - 14.0f; ty = h * 0.5f; break;
+        }
+        if (!goal.wall) {
+            // Hallway rooms can have several doors on one side: prefer the one that leads to the next room on the route
+            const DoorZone* pick = nullptr;
+            for (const auto& z : g_game.doorZones) {
+                if (goal.hasNext && z.targetGx == goal.nextGx && z.targetGy == goal.nextGy) { pick = &z; break; }
+            }
+            if (!pick) for (const auto& z : g_game.doorZones) if (z.dir == goal.dir) { pick = &z; break; }
+            if (pick) { tx = pick->x; ty = pick->y; }
+        }
+        const float sx = lp.state.x, sy = lp.state.y;
+        const float dist = std::hypot(tx - sx, ty - sy);
+        if (dist < 12.0f) continue;
+        const float ux = (tx - sx) / dist, uy = (ty - sy) / dist;
+        const float spacing = 10.0f;
+        const float phase = std::fmod(now * 0.02f, spacing);
+        for (float d = 16.0f + phase; d < dist; d += spacing) {
+            const float pulse = 0.6f + 0.4f * std::sin(now * 0.006f - d * 0.12f);
+            const float x = std::round(sx + ux * d), y = std::round(sy + uy * d);
+            g_gfx.fillCircle(x, y, 5.0f, 0x8b5cf6, 0.22f * pulse);
+            g_gfx.fillCircle(x, y, 1.8f, 0xd8bfff, 0.75f * pulse);
         }
     }
 }
@@ -3335,10 +3445,10 @@ void renderGame() {
         if (c.alive) queueDraw(c.y + 4.0f, [cx = c.x, cy = c.y]() { g_gfx.drawSprite(Assets::TexId::obj_crate, cx, cy); });
     }
 
-    // Locked doors visual (depth 7 in Phaser, above y-sorted objects)
+    // Locked doors visual, y-sorted like crates so actors below a gate draw in front of it and actors above it behind it
     for (const auto& d : g_game.doorZones) {
       bool closed = room.doorsLocked || (d.isBossGate && !areAllLevel7ChambersCleared());
-      if (closed) queueDraw(1000.0f, [d]() {
+      if (closed) queueDraw(d.y + d.h * 0.5f, [d]() {
         {
             float x0 = std::round(d.x - d.w * 0.5f), y0 = std::round(d.y - d.h * 0.5f);
             float w = std::round(d.w), h = std::round(d.h);
@@ -3362,6 +3472,15 @@ void renderGame() {
         }
       });
     }
+
+    // Wandering Eye trail: above floor objects, loot and NPCs (key 0), below walls, crates, blocks, players, enemies and projectiles
+    queueDraw(1.0f, []() { drawWanderingEyeTrail(); });
+
+    // Umbral Lance charges (above players and enemies, like Phaser depth 12)
+    for (auto& lp : g_game.localPlayers) {
+        if (lp.lanceChargeMs > 0.0f) queueDraw(4500.0f, [&lp]() { drawLanceShape(lp.state.x, lp.state.y, lp.lanceAngle, lp.lanceTrail); });
+    }
+    if (!g_game.remoteLances.empty()) queueDraw(4500.0f, []() { drawRemoteLances(); });
 
     // Special objects (depth 6)
     if (room.type == RoomType::Merchant) {

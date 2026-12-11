@@ -64,6 +64,7 @@ struct ActiveEnemy {
     float frozenMs = 0.0f;
     int iceHits = 0;
     float bubbledMs = 0.0f;
+    float timeFrozenMs = 0.0f; // Chrono Hourglass: frozen in place, no bubble, damage does not release it
     float bubbleDriftVx = 0.0f, bubbleDriftVy = 0.0f;
     float burningMs = 0.0f;
     float burnTickMs = 0.0f;
@@ -146,6 +147,7 @@ struct ActiveProjectile {
     bool netSynced = false;
     bool fromRemoteEvent = false;
     bool bubbled = false;
+    float frozenMs = 0.0f; // Chrono Hourglass: hangs in place (still hurts on contact) until this runs out
     float targetX = 0.0f, targetY = 0.0f;
     bool alive = true;
 };
@@ -320,7 +322,16 @@ struct LocalPlayerActor {
     float cometTrailAccumMs = 0.0f;
     float giantStepShakeCdMs = 0.0f;
     bool actionLatch = false;
+    // Umbral Lance charge (replaces the dash while the lance is held)
+    float lanceChargeMs = 0.0f;
+    float lanceAngle = 0.0f;
+    float lanceStabMs = 0.0f;
+    std::vector<std::string> lanceHitUids;
+    std::vector<std::string> lanceImpaledUids;
+    std::vector<std::pair<float, float>> lanceTrail;
     float grappleMs = 0.0f;
+    std::vector<const ActiveEnemy*> grapplePathHit; // enemies already struck by this grapple's flight
+    float grappleDurMs = 110.0f; // pull time = distance / 1000 px/s, so the hook always travels at a constant speed
     float grappleFromX = 0.0f, grappleFromY = 0.0f, grappleToX = 0.0f, grappleToY = 0.0f;
     float grappleHookX = 0.0f, grappleHookY = 0.0f, grappleAngle = 0.0f;
     std::string grappleTargetUid;
@@ -503,6 +514,9 @@ struct GameCtx {
     uint32_t toastColor = 0x66ffd9;
     float toastMs = 0.0f;
     std::vector<ChatBubble> chatBubbles;
+    // Another player's Umbral Lance charge, drawn at their synced position for its duration
+    struct RemoteLance { float msLeft = 0.0f; float angle = 0.0f; std::vector<std::pair<float, float>> trail; };
+    std::map<std::string, RemoteLance> remoteLances;
     std::vector<std::string> chatHistory;
     VirtualKeyboard chatVkb;
 
@@ -575,8 +589,18 @@ void playRipOutSelf(LocalPlayerActor& a, uint32_t accent);
 void updateCapes(float dt);
 void drawPlayerCape(const CapeRig& rig, const PlayerStateSnapshot& ps);
 void drawPlayerFlames(const PlayerStateSnapshot& ps, float x, float y, bool front);
-void damagePlayer(LocalPlayerActor& actor, int rawDmg, bool fromBurn = false);
+void damagePlayer(LocalPlayerActor& actor, int rawDmg, bool fromBurn = false, bool fromProjectile = false);
 void damageEnemy(ActiveEnemy& enemy, float dmg, bool hasKb = false, float kbAngle = 0.0f);
+// Status durations travel with enemy_hit / enemy_move so the room's simulating peer applies the effects a follower caused
+void putEnemyStatus(Net::Json& ev, const ActiveEnemy& e);
+void applyEnemyStatus(ActiveEnemy& e, const Net::Json& st);
+void sendEnemyMove(const ActiveEnemy& e, float x = -1.0f, float y = -1.0f);
+bool tryLanceCharge(LocalPlayerActor& actor, float angle);
+void updateLanceCharge(LocalPlayerActor& actor, float dt);
+void endLanceCharge(LocalPlayerActor& actor, bool grantInvuln);
+void drawLanceShape(float x, float y, float angle, const std::vector<std::pair<float, float>>& trail);
+void updateRemoteLances(float dt);
+void drawRemoteLances();
 void killEnemy(ActiveEnemy& enemy);
 void onRoomCleared();
 void tryAdvanceLevel(bool forceSkip = false);
