@@ -1132,6 +1132,18 @@ static bool uidIn(const std::vector<std::string>& v, const std::string& uid) {
     return std::find(v.begin(), v.end(), uid) != v.end();
 }
 
+// The lance only loses durability on its first enemy hit of a charge, or on every charge while a Tiny Comet is held
+static void spendLanceDurability(LocalPlayerActor& actor) {
+    if (actor.lanceDurabilityPaid) return;
+    const auto& item = actor.state.inventory[actor.lanceSlot];
+    if (!item.valid || item.id != "umbral_lance") return;
+    actor.lanceDurabilityPaid = true;
+    if (Inventory::consumeUse(actor.state.inventory, actor.lanceSlot, 1)) {
+        g_audio.playSfx(SfxId::BreakItem);
+        showToast("Umbral Lance broke!", 0xffe066);
+    }
+}
+
 bool tryLanceCharge(LocalPlayerActor& actor, float angle) {
     if (actor.attackCooldownMs > 0.0f || actor.dodgeMs > 0.0f || actor.state.downed) return false;
     const int slot = actor.state.activeSlot;
@@ -1171,10 +1183,9 @@ bool tryLanceCharge(LocalPlayerActor& actor, float angle) {
         actor.cometTrailAccumMs = 20.0f;
     }
     triggerCameraShake(260.0f, 1.44f);
-    if (Inventory::consumeUse(actor.state.inventory, slot, 1)) {
-        g_audio.playSfx(SfxId::BreakItem);
-        showToast(std::string(w->name) + " broke!", 0xffe066);
-    }
+    actor.lanceSlot = slot;
+    actor.lanceDurabilityPaid = false;
+    if (cometIdx != -1) spendLanceDurability(actor);
     if (g_net.mode != Net::Mode::Solo && g_game.currentRoom) {
         Net::Json ev = Net::Json::object();
         ev.set("peerId", actor.state.id);
@@ -1218,6 +1229,7 @@ void updateLanceCharge(LocalPlayerActor& actor, float dt) {
         if (u >= 2.0f && u <= 44.0f && std::fabs(v) <= half) {
             // Directly in front: skewered. Regular enemies are carried on the tip and keep being stabbed; bosses just take the hit
             actor.lanceHitUids.push_back(e.uid);
+            spendLanceDurability(actor);
             spawnParticles(e.x, e.y, 0xc4a1ff, 6);
             damageEnemy(e, w->damage, e.isBoss, a);
             if (!e.isBoss && e.alive) actor.lanceImpaledUids.push_back(e.uid);
@@ -1225,6 +1237,7 @@ void updateLanceCharge(LocalPlayerActor& actor, float dt) {
         } else if (u >= -4.0f && u <= 46.0f && std::fabs(v) <= (e.isBoss ? 30.0f : 24.0f)) {
             // Slightly off to one side: thrown out in that direction
             actor.lanceHitUids.push_back(e.uid);
+            spendLanceDurability(actor);
             spawnParticles(e.x, e.y, 0xc4a1ff, 4);
             const float sideA = a + (v > 0.0f ? PI2 : -PI2);
             damageEnemy(e, 1.0f, true, sideA);

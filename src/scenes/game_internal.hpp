@@ -326,6 +326,8 @@ struct LocalPlayerActor {
     float lanceChargeMs = 0.0f;
     float lanceAngle = 0.0f;
     float lanceStabMs = 0.0f;
+    int lanceSlot = 0;
+    bool lanceDurabilityPaid = false;
     std::vector<std::string> lanceHitUids;
     std::vector<std::string> lanceImpaledUids;
     std::vector<std::pair<float, float>> lanceTrail;

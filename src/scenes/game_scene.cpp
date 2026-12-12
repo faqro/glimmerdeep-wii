@@ -561,10 +561,7 @@ void handleInteract(LocalPlayerActor& actor) {
 
     // 4b. Anvil (one use for the whole party)
     if (r.type == RoomType::Anvil && dist2(px, py, 88.0f, 84.0f) < 32.0f) {
-        if (r.anvilUsed) {
-            showToast("The anvil has already been used", 0x9ca3af);
-            return;
-        }
+        if (r.anvilUsed) return;
         InventoryItem& held = actor.state.inventory[actor.state.activeSlot];
         if (!held.valid) {
             showToast("Hold an item to repair it", 0xffe066);
@@ -1936,7 +1933,7 @@ void loadRoom(int gx, int gy, float spawnX, float spawnY, bool isSpectating) {
     // Room obstacles / crates / hazards / spikes
     if (!room.isTestRoom && !room.isTutorialRoom && room.type != RoomType::Start && room.type != RoomType::Boss &&
         (room.type != RoomType::Merchant || !room.enemies.empty()) && room.type != RoomType::Healing && room.type != RoomType::Puzzle &&
-        room.type != RoomType::Maze && room.type != RoomType::Anvil) {
+        room.type != RoomType::Maze && room.type != RoomType::Anvil && room.type != RoomType::Secret) {
         for (const auto& p : tpl.pillars) {
             float px = p.tx * 16.0f + 8.0f, py = p.ty * 16.0f + 8.0f;
             if (room.type == RoomType::Merchant && std::fabs(px - 88.0f) < 18.0f && std::fabs(py - 76.0f) < 18.0f) continue;
@@ -2535,9 +2532,9 @@ void updateGame(float dt) {
         if (actor.promptText.empty() && g_game.currentRoom->type == RoomType::Event && !hasActorUsedEvent(*g_game.currentRoom, actor.state.id)) {
             if (dist2(actor.state.x, actor.state.y, 88.0f, 84.0f) < 32.0f) actor.promptText = "INTERACT";
         }
-        if (actor.promptText.empty() && g_game.currentRoom->type == RoomType::Anvil) {
+        if (actor.promptText.empty() && g_game.currentRoom->type == RoomType::Anvil && !g_game.currentRoom->anvilUsed) {
             if (dist2(actor.state.x, actor.state.y, 88.0f, 84.0f) < 32.0f) {
-                actor.promptText = g_game.currentRoom->anvilUsed ? "ANVIL USED" : "REPAIR ITEM";
+                actor.promptText = "REPAIR ITEM";
             }
         }
         if (actor.promptText.empty() && g_game.currentRoom->type == RoomType::Boss && g_game.currentRoom->bossDefeated) {
@@ -3115,16 +3112,12 @@ static bool findWanderingEyeGoal(int gx, int gy, EyeGoal& out) {
 }
 
 // Soft purple glowing trail on the floor from each Wandering Eye holder towards the exit (or cracked wall) of the route
-static void drawWanderingEyeTrail() {
-    if (g_game.isTutorial || g_game.transitioningLevel || !g_game.currentRoom) return;
+static void drawWanderingEyeTrailFrom(float sx, float sy, int gx, int gy) {
     const float now = g_game.elapsedMs;
     const float w = static_cast<float>(g_game.roomWidthPx), h = static_cast<float>(g_game.roomHeightPx);
-    for (const auto& lp : g_game.localPlayers) {
-        if (lp.state.downed) continue;
-        const auto& item = lp.state.inventory[lp.state.activeSlot];
-        if (!item.valid || item.id != "wandering_eye") continue;
+    {
         EyeGoal goal;
-        if (!findWanderingEyeGoal(g_game.currentRoom->gx, g_game.currentRoom->gy, goal)) continue;
+        if (!findWanderingEyeGoal(gx, gy, goal)) return;
         float tx, ty;
         switch (goal.dir) {
             case Direction::North: tx = w * 0.5f; ty = 14.0f; break;
@@ -3141,9 +3134,8 @@ static void drawWanderingEyeTrail() {
             if (!pick) for (const auto& z : g_game.doorZones) if (z.dir == goal.dir) { pick = &z; break; }
             if (pick) { tx = pick->x; ty = pick->y; }
         }
-        const float sx = lp.state.x, sy = lp.state.y;
         const float dist = std::hypot(tx - sx, ty - sy);
-        if (dist < 12.0f) continue;
+        if (dist < 12.0f) return;
         const float ux = (tx - sx) / dist, uy = (ty - sy) / dist;
         const float spacing = 10.0f;
         const float phase = std::fmod(now * 0.02f, spacing);
@@ -3153,6 +3145,27 @@ static void drawWanderingEyeTrail() {
             g_gfx.fillCircle(x, y, 5.0f, 0x8b5cf6, 0.22f * pulse);
             g_gfx.fillCircle(x, y, 1.8f, 0xd8bfff, 0.75f * pulse);
         }
+    }
+}
+
+static void drawWanderingEyeTrail() {
+    if (g_game.isTutorial || g_game.transitioningLevel || !g_game.currentRoom) return;
+    const int gx = g_game.currentRoom->gx, gy = g_game.currentRoom->gy;
+    for (const auto& lp : g_game.localPlayers) {
+        if (lp.state.downed) continue;
+        const auto& item = lp.state.inventory[lp.state.activeSlot];
+        if (!item.valid || item.id != "wandering_eye") continue;
+        drawWanderingEyeTrailFrom(lp.state.x, lp.state.y, gx, gy);
+    }
+    // Remote players' eyes are visible to everyone in the room
+    for (const auto& kv : g_game.remotePlayers) {
+        const auto& rp = kv.second;
+        if (rp.snap.downed || rp.snap.gx != gx || rp.snap.gy != gy) continue;
+        const int slot = rp.snap.activeSlot;
+        if (slot < 0 || slot >= static_cast<int>(rp.snap.inventory.size())) continue;
+        const auto& item = rp.snap.inventory[slot];
+        if (!item.valid || item.id != "wandering_eye") continue;
+        drawWanderingEyeTrailFrom(rp.displayX, rp.displayY, gx, gy);
     }
 }
 
