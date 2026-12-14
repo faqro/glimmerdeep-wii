@@ -246,6 +246,27 @@ struct PuzzleBlock {
     std::string id;
     int tx = 0, ty = 0;
     int initialTx = 0, initialTy = 0;
+    // Slide animation (matches Phaser's 110ms Quad.easeOut tween) towards tx/ty
+    float slideFromX = 0.0f, slideFromY = 0.0f;
+    float slideStartMs = -1000.0f;
+
+    static constexpr float SLIDE_MS = 110.0f;
+
+    void drawPos(float nowMs, float& x, float& y) const {
+        float tgtX = tx * 16.0f + 8.0f, tgtY = ty * 16.0f + 8.0f;
+        float t = (nowMs - slideStartMs) / SLIDE_MS;
+        if (t >= 1.0f || t < 0.0f) { x = tgtX; y = tgtY; return; }
+        float e = 1.0f - (1.0f - t) * (1.0f - t);
+        x = slideFromX + (tgtX - slideFromX) * e;
+        y = slideFromY + (tgtY - slideFromY) * e;
+    }
+    // Moves to a new tile, sliding from wherever the block is drawn right now
+    void moveTo(int ntx, int nty, float nowMs) {
+        drawPos(nowMs, slideFromX, slideFromY);
+        tx = ntx;
+        ty = nty;
+        slideStartMs = nowMs;
+    }
 };
 
 struct PuzzleGoal {

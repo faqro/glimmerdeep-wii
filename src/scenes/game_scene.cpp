@@ -1076,8 +1076,7 @@ void setupNetworkingCallbacks() {
             RoomData& tr = g_game.floor.rooms[gy][gx];
             for (auto& b : tr.puzzleBlocks) {
                 if (b.id == tid) {
-                    b.tx = static_cast<int>(ev.get("x").asInt(b.tx));
-                    b.ty = static_cast<int>(ev.get("y").asInt(b.ty));
+                    b.moveTo(static_cast<int>(ev.get("x").asInt(b.tx)), static_cast<int>(ev.get("y").asInt(b.ty)), g_game.elapsedMs);
                     break;
                 }
             }
@@ -2474,7 +2473,7 @@ void updateGame(float dt) {
                 for (const auto& o : g_game.currentRoom->puzzleObstacles) if (o.first == ntx && o.second == nty) blocked = true;
                 for (const auto& ob : g_game.currentRoom->puzzleBlocks) if (ob.id != blk.id && ob.tx == ntx && ob.ty == nty) blocked = true;
                 if (blocked) continue;
-                blk.tx = ntx; blk.ty = nty;
+                blk.moveTo(ntx, nty, g_game.elapsedMs);
                 g_game.blockPushCooldownMs = 210.0f;
                 g_audio.playSfx(SfxId::Swing);
                 if (g_net.mode != Net::Mode::Solo) {
@@ -3294,7 +3293,9 @@ void renderGame() {
         g_gfx.drawSprite(Assets::TexId::obj_reset_rune, room.blockResetTx * 16.0f + 8.0f, room.blockResetTy * 16.0f + 8.0f);
         g_gfx.drawText(room.blockResetTx * 16.0f + 8.0f, room.blockResetTy * 16.0f - 4.0f, "RST", 8.0f, 0xff75c3, 0.5f, 0.5f);
         for (const auto& b : room.puzzleBlocks) {
-            queueDraw(b.ty * 16.0f + 12.0f, [bx = b.tx * 16.0f + 8.0f, by = b.ty * 16.0f + 8.0f]() {
+            float bx, by;
+            b.drawPos(g_game.elapsedMs, bx, by);
+            queueDraw(by + 4.0f, [bx, by]() {
                 g_gfx.drawSprite(Assets::TexId::obj_push_block, bx, by);
             });
         }
