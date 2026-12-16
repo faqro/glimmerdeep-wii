@@ -1,6 +1,6 @@
 # Glimmerdeep Wii
 
-A Nintendo Wii homebrew port of **Glimmerdeep** (16-bit top-down action roguelike), built with devkitPPC + libogc and [Wiistero](https://github.com/faqro/wiistero) for cross-play online co-op with the Phaser/browser version.
+A Nintendo Wii homebrew port of **Glimmerdeep** (16-bit top-down action roguelike), built with devkitPPC + libogc and [Wiistero](https://github.com/faqro/wiistero) for cross-play online co-op with other versions.
 
 Port of [the original game built in Phaser](https://github.com/faqro/glimmerdeep).
 
