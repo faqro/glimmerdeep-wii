@@ -9,8 +9,6 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# Wiistero: the pre-built wii-ppc pack from the faqro/wiistero-homebrew release (downloaded and checked against the SHA-256
-# below; nothing is compiled). To change version: set the tag and the `archive.sha256` of the release's wiistero-<version>-wii-ppc.pack.json.
 set(WIISTERO_TAG    "v0.27.0a5"  CACHE STRING "Release tag of faqro/wiistero-homebrew to use")
 set(WIISTERO_SHA256 "6b12e72690cc0ef57804bde4433acdc4851ba8b4d0bdc36118e85010c457e289" CACHE STRING "SHA-256 of that release's wii-ppc archive")
 set(WIISTERO_PACK_DIR "" CACHE PATH "An already unpacked wii-ppc pack to use instead of downloading one (for example a local build)")

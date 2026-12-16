@@ -1,7 +1,3 @@
-// Renders the 8 hand-authored DLC skin sheets (96x24, 6 frames of 16x24) from the Phaser repo's
-// customSkinArt.ts exactly like PixelArtGenerator.buildCustomSkinSheet, without Electron/Phaser.
-// Writes _tmp/raw_sprites/player_<id>.png and adds them to manifest.json when that file exists, so
-// pack_wii_assets.py can pack them (extract_phaser_assets.mjs already emits them when the Phaser repo has the skins).
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';

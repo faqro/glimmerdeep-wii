@@ -14,11 +14,8 @@ CACERT_SRC = ROOT.parent / "glimmerdeep-3ds" / "romfs" / "cacert.pem"
 OUT_DIR = ROOT / "assets_gen"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
-# ---------------------------------------------------------------------------
-# 1. Pack all sprites (except menu_splash) into a 512x512 (or 512x1024) atlas
-# ---------------------------------------------------------------------------
+
 manifest = json.loads((RAW_DIR / "manifest.json").read_text(encoding="utf-8"))
-# The 8 newer DLC skins come from extract_phaser_assets.mjs (or tools/extract_custom_skins.mjs, which needs no Electron)
 CUSTOM_SKIN_KEYS = [f"player_{s}" for s in (
     "raider", "nyarlathotep", "emperor", "chicken_man", "banana_man", "biohazard",
     "demoness", "flames")]
@@ -28,7 +25,6 @@ if missing_skins:
     raise SystemExit(f"Missing sheets {missing_skins}: run tools/extract_custom_skins.mjs for skins, or update the Phaser repo and re-run extract_phaser_assets.mjs (required for pet_* sheets)")
 sprites = [e for e in manifest if e["key"] != "menu_splash"]
 
-# Sort tallest first for tight shelf packing
 sprites.sort(key=lambda s: (-s["h"], -s["w"], s["key"]))
 
 ATLAS_W = 512
@@ -57,7 +53,6 @@ for s, px, py in placements:
     im = Image.open(RAW_DIR / f"{s['key']}.png").convert("RGBA")
     atlas_img.paste(im, (px, py))
 
-# Convert RGBA8 image to Wii GX_TF_RGBA8 (4x4 tiles, 64 bytes/tile: 32 bytes AR, 32 bytes GB)
 def to_gx_rgba8(img: Image.Image) -> bytes:
     w, h = img.size
     assert w % 4 == 0 and h % 4 == 0
@@ -84,7 +79,6 @@ def to_gx_rgba8(img: Image.Image) -> bytes:
                     pos += 2
     return bytes(out)
 
-# Convert RGB565 image to Wii GX_TF_RGB565 (4x4 tiles, 32 bytes/tile, big-endian u16)
 def to_gx_rgb565(img: Image.Image) -> bytes:
     w, h = img.size
     assert w % 4 == 0 and h % 4 == 0
@@ -104,8 +98,6 @@ def to_gx_rgb565(img: Image.Image) -> bytes:
                     pos += 2
     return bytes(out)
 
-# Simple byte LZSS compressor (extremely fast 25-line C++ decompressor on Wii, ~8:1 compression for pixel art)
-# Format: flags byte (bit i = 1 -> literal byte; bit i = 0 -> 2-byte match: 12-bit dist-1 (1..4096), 4-bit len-3 (3..18))
 def lzss_compress(data: bytes) -> bytes:
     n = len(data)
     out = bytearray()
@@ -122,7 +114,6 @@ def lzss_compress(data: bytes) -> bytes:
             start = max(0, i - 4096)
             max_l = min(18, n - i)
             if max_l >= 3:
-                # Hash-free fast search using rfind for 3-byte prefix
                 sub3 = data[i:i+3]
                 pos = data.rfind(sub3, start, i)
                 while pos != -1:
@@ -158,9 +149,6 @@ splash_gx = to_gx_rgb565(splash_pad)
 splash_comp = lzss_compress(splash_gx)
 print(f"Splash GX_TF_RGB565 (480x272): {len(splash_gx)} bytes -> LZSS {len(splash_comp)} bytes")
 
-# ---------------------------------------------------------------------------
-# 2. Generate synthesized SFX tones (from SoundSystem.ts) + encode all audio to IMA-ADPCM
-# ---------------------------------------------------------------------------
 IMA_INDEX_TABLE = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8]
 IMA_STEP_TABLE = [
     7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
@@ -223,16 +211,13 @@ def encode_ima_adpcm(samples: list[int]) -> bytes:
     return bytes(out)
 
 def synth_tone(segs, rate=22050):
-    # segs: list of (f0, f1, dur, wave, gain)
     samples = []
     for f0, f1, dur, wave, gain in segs:
         n = int(rate * dur)
         phase = 0.0
         for i in range(n):
             t = i / max(1, n - 1)
-            # exponential frequency ramp like WebAudio exponentialRampToValueAtTime
             freq = f0 * ((max(20.0, f1) / max(20.0, f0)) ** t)
-            # exponential gain ramp from gain to 0.001
             amp = gain * ((0.001 / max(0.001, gain)) ** t)
             phase += freq / rate
             p = phase % 1.0
@@ -249,8 +234,6 @@ def synth_tone(segs, rate=22050):
     return samples
 
 def synth_mix(layers, rate=22050):
-    # layers: list of (f0, f1, dur, wave, gain, start_sec); overlapped (summed), peak-normalized.
-    # Returns (samples, peak) where peak is the pre-normalization peak (use it to scale the sfx volume).
     mixed = []
     for f0, f1, dur, wave, gain, start in layers:
         off = int(rate * start)
@@ -329,16 +312,12 @@ SYNTH_SFX = [
     ("sfx_tone_heal", [(440, 587, 0.10, "sine", 0.5), (587, 880, 0.18, "sine", 0.5)]),
 ]
 
-# Layered tones (playEnemySpawn): the shimmer starts 110 ms after the swell. Gains keep the
-# TS tone() ratios (0.09 : 0.035 : 0.035); audio.cpp's SfxId::EnemySpawn volume carries the loudness.
 MIX_SFX = [
     ("sfx_tone_enemy_spawn", [
         (80, 240, 0.36, "sine", 1.0, 0.0),
         (160, 420, 0.30, "triangle", 0.39, 0.0),
         (720, 190, 0.26, "triangle", 0.39, 0.11),
     ]),
-    # playSqueak (Chicken Man hurt): two rising square chirps 70 ms apart. TS gains 0.05 / 0.045 scaled
-    # by the same ~6.5x as sfx_tone_player_hurt (TS 0.1 -> 0.65).
     ("sfx_tone_squeak", [
         (1250, 2300, 0.07, "square", 0.325, 0.0),
         (1500, 2700, 0.09, "square", 0.2925, 0.07),
@@ -376,9 +355,6 @@ for name, layers in MIX_SFX:
 
 print(f"Total audio ADPCM blob: {len(audio_blob)} bytes ({len(audio_entries)} clips)")
 
-# ---------------------------------------------------------------------------
-# 3. Write generated C++ headers & data sources into assets_gen/
-# ---------------------------------------------------------------------------
 def write_c_bytes(f, sym: str, data: bytes):
     f.write(f"extern const unsigned char {sym}[{len(data)}] = {{\n")
     for i in range(0, len(data), 16):

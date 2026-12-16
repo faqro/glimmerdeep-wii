@@ -27,7 +27,6 @@ export { registerPixelFont } from ${JSON.stringify(path.join(phaserRoot, 'src', 
 const bundle = await rolldown({
   input: entryTs,
   external: ['phaser'],
-  // The Phaser sources read build flags from import.meta.env, which does not exist in this bundle
   transform: { define: {
     'import.meta.env.VITE_KAIOS': '"false"',
     'import.meta.env.VITE_MOBILE': '"false"',
@@ -41,7 +40,6 @@ await bundle.write({
 });
 await bundle.close();
 
-// Create mock 'phaser' module for CommonJS require in Electron renderer
 fs.mkdirSync(path.join(tmpDir, 'node_modules', 'phaser'), { recursive: true });
 fs.writeFileSync(
   path.join(tmpDir, 'node_modules', 'phaser', 'index.js'),
