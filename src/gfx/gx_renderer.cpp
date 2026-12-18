@@ -1,6 +1,7 @@
 #include "gfx/gx_renderer.hpp"
 #include "core/input.hpp"
 #include "core/save.hpp"
+#include "gfx/pocket_watch_icon.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -512,6 +513,8 @@ void GxRenderer::drawSpriteKey(
     Assets::TexId id = Assets::findTexId(key);
     if (id != Assets::TexId::COUNT) {
         drawSprite(id, x, y, frame, scaleX, scaleY, rotationRad, tintRgb, alpha, flipX, originX, originY, blend, tintMode, cropTopFrac);
+    } else if (isPocketWatchIconKey(key)) {
+        drawPocketWatchIcon(*this, x, y, scaleX, scaleY, alpha, originX, originY);
     }
 }
 
