@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(glimmerdeep_wii VERSION 1.11.5 LANGUAGES C CXX)
+project(glimmerdeep_wii VERSION 1.11.6 LANGUAGES C CXX)
 
 if(NOT WII)
     message(FATAL_ERROR "Configure with the Wii toolchain file: -DCMAKE_TOOLCHAIN_FILE=cmake/WiiToolchain.cmake")
