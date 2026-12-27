@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(glimmerdeep_wii VERSION 1.11.8 LANGUAGES C CXX)
+project(glimmerdeep_wii VERSION 1.11.9 LANGUAGES C CXX)
 
 if(NOT WII)
     message(FATAL_ERROR "Configure with the Wii toolchain file: -DCMAKE_TOOLCHAIN_FILE=cmake/WiiToolchain.cmake")
@@ -9,8 +9,8 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-set(WIISTERO_TAG    "v0.27.0a9"  CACHE STRING "Release tag of faqro/wiistero-homebrew to use")
-set(WIISTERO_SHA256 "808ef6068c8b4af64563138bc335693e9b3d1703340fbf78548aa30d5a39ae6f" CACHE STRING "SHA-256 of that release's wii-ppc archive")
+set(WIISTERO_TAG    "v0.27.0a10"  CACHE STRING "Release tag of faqro/wiistero-homebrew to use")
+set(WIISTERO_SHA256 "3ee07dba206c9c9e32ddd6772d14429072fd744947a7c8f2c123f0ba92ffe45b" CACHE STRING "SHA-256 of that release's wii-ppc archive")
 set(WIISTERO_PACK_DIR "" CACHE PATH "An already unpacked wii-ppc pack to use instead of downloading one (for example a local build)")
 if(WIISTERO_PACK_DIR)
     find_package(wiistero CONFIG REQUIRED PATHS "${WIISTERO_PACK_DIR}/cmake" NO_DEFAULT_PATH)
