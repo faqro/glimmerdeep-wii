@@ -393,6 +393,7 @@ struct PlayerStateSnapshot {
     bool inExitReady = false;
     std::string animState = "idle";
     bool flipX = false;
+    bool chilled = false; // slowed by a floor 2 wind gust
 };
 
 enum class WiiControlScheme : uint8_t {
